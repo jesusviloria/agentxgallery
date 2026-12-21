@@ -1,0 +1,117 @@
+name: CI — AGENTX GALLERY 2.0
+
+on:
+  push:
+    branches: ["main", "release/**"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  frontend:
+    name: Frontend (Typecheck, Build & Bundle Security)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - name: Build production bundle (placeholder public env)
+        env:
+          VITE_API_BASE_URL: https://api.example.invalid
+          VITE_SUPABASE_URL: https://ci-placeholder.supabase.co
+          VITE_SUPABASE_ANON_KEY: ci-public-anon-placeholder
+        run: npm run build
+      - name: Verify no backend secrets in dist bundle
+        run: |
+          python3 -c '
+          from pathlib import Path
+          dist = Path("dist")
+          js = "\n".join(p.read_text(errors="ignore") for p in dist.rglob("*.js"))
+          forbidden = ["SUPABASE_SERVICE_ROLE_KEY", "B2_APPLICATION_KEY", "WOMPI_PRIVATE_KEY", "WOMPI_EVENTS_SECRET", "MERCADOPAGO_ACCESS_TOKEN"]
+          found = [f for f in forbidden if f in js]
+          assert not found, f"Forbidden secret identifiers in bundle: {found}"
+          print("FRONTEND_BUNDLE_CLEAN")
+          '
+
+  backend:
+    name: Backend (Compile, Unit & 2.0 Security/Multi-tenant Tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python -m compileall -q app tests
+      - name: Run core and 2.0 test suites (offline, no real credentials)
+        env:
+          SESSION_SECRET: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+        run: |
+          PYTHONPATH=. python tests/test_core.py
+          PYTHONPATH=. python tests/test_2_0_suite.py
+
+  security-and-migrations:
+    name: Security, Forbidden Files, SQL & Dockerfile Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check forbidden files are not committed
+        run: |
+          python3 -c '
+          import subprocess, sys
+          files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          forbidden_exact = {".env", "backend/.env", "frontend/.env"}
+          forbidden_ext = (".cr3", ".heic", ".zip", ".pem", ".key", ".p12", ".sqlite", ".sqlite3", ".dump")
+          bad = [f for f in files if f in forbidden_exact or f.lower().endswith(forbidden_ext) or f.startswith("prototype/")]
+          if bad:
+              print("FORBIDDEN FILES COMMITTED:", bad)
+              sys.exit(1)
+          print(f"Checked {len(files)} tracked files: 0 forbidden files.")
+          '
+      - name: Scan repository for accidental secrets
+        run: |
+          python3 -c '
+          import re, subprocess, sys
+          from pathlib import Path
+          files = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+          patterns = [
+              ("Supabase secret key", re.compile(r"sb_secret_[A-Za-z0-9_-]{16,}")),
+              ("Private key PEM", re.compile(r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----")),
+              ("Real JWT token", re.compile(r"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.[A-Za-z0-9_-]{25,}\.[A-Za-z0-9_-]{20,}")),
+          ]
+          hits = []
+          for f in files:
+              if f == "backend/tests/test_core.py":
+                  continue
+              p = Path(f)
+              if not p.is_file() or p.suffix in (".png", ".jpg", ".webp", ".ico"):
+                  continue
+              txt = p.read_text(encoding="utf-8", errors="ignore")
+              for name, rx in patterns:
+                  if rx.search(txt):
+                      hits.append((f, name))
+          if hits:
+              print("POTENTIAL SECRETS FOUND:", hits)
+              sys.exit(1)
+          print("SECRET_SCAN_CLEAN")
+          '
+      - name: Static SQL migrations & Dockerfile check
+        run: |
+          test -s supabase/migrations/0001_initial_schema.sql
+          test -s supabase/migrations/0002_gallery_2_0_evolution.sql
+          test -s supabase/migrations/0002_gallery_2_0_rollback.sql
+          test -s backend/Dockerfile
+          test -s backend/.dockerignore
+          grep -q "enable row level security" supabase/migrations/0001_initial_schema.sql
+          grep -q "enable row level security" supabase/migrations/0002_gallery_2_0_evolution.sql
+          echo "SQL_AND_DOCKERFILE_OK"
