@@ -1,0 +1,52 @@
+# Environment secrets (NEVER commit)
+.env
+.env.*
+!.env.example
+backend/.env
+backend/.env.*
+!backend/.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Prototipo visual original con fotos Base64 incrustadas (conservar solo en local, nunca en Git)
+prototype/
+
+# Private keys, certificates, dumps, backups, media uploads
+*.pem
+*.key
+*.p12
+*.pfx
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.sql.bak
+*.cr3
+*.CR3
+*.heic
+*.HEIC
+*.zip
+*.log
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Node / Vite / TypeScript caches
+node_modules/
+frontend/dist/
+frontend/.vite/
+*.tsbuildinfo
+*.local
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
