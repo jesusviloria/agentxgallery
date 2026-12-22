@@ -7,14 +7,31 @@
 
 const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '').replace(/\/$/, '');
 
-function upsertLink(rel: string, href: string) {
-  let el = document.querySelector(`link[rel="${rel}"]`) as HTMLLinkElement | null;
+function upsertLink(rel: string, href: string, extraAttrs?: Record<string, string>) {
+  const selector = extraAttrs?.type
+    ? `link[rel="${rel}"][type="${extraAttrs.type}"]`
+    : `link[rel="${rel}"]`;
+  let el = document.querySelector(selector) as HTMLLinkElement | null;
   if (!el) {
     el = document.createElement('link');
     el.rel = rel;
     document.head.appendChild(el);
   }
   el.href = href;
+  if (extraAttrs) {
+    Object.entries(extraAttrs).forEach(([k, v]) => el!.setAttribute(k, v));
+  }
+}
+
+function setBrowserFavicons(svgHref: string | null, pngHref: string) {
+  const existingSvg = document.querySelector('link[rel="icon"][type="image/svg+xml"]') as HTMLLinkElement | null;
+  if (svgHref) {
+    upsertLink('icon', svgHref, { type: 'image/svg+xml' });
+  } else if (existingSvg) {
+    existingSvg.remove();
+  }
+  upsertLink('icon', pngHref, { type: 'image/png', sizes: '32x32' });
+  upsertLink('shortcut icon', pngHref);
 }
 
 function upsertMeta(name: string, content: string) {
@@ -34,19 +51,40 @@ export function registerServiceWorker() {
   });
 }
 
-export function applyGalleryPwaIdentity(token: string, title: string, coverVersion: string) {
+export function applyDefaultGalleryPwaIdentity(title = 'AGENTX Gallery') {
+  document.title = title;
+  setBrowserFavicons('/icons/gallery-favicon.svg', '/icons/gallery-favicon-32.png');
+  upsertLink('manifest', '/gallery-manifest.webmanifest');
+  upsertLink('apple-touch-icon', '/icons/gallery-apple-touch-icon.png', { sizes: '180x180' });
+  upsertMeta('apple-mobile-web-app-title', 'AGENTX Gallery');
+}
+
+export function applyGalleryPwaIdentity(
+  token: string,
+  title: string,
+  coverVersion: string,
+  hasCover = true
+) {
   const safeToken = encodeURIComponent(token);
   const v = encodeURIComponent(coverVersion || '0');
   document.title = `${title} — AGENTX Gallery`;
+  if (hasCover) {
+    setBrowserFavicons(null, `${API_BASE}/api/public/galleries/${safeToken}/pwa-icon/64.png?v=${v}`);
+  } else {
+    setBrowserFavicons('/icons/gallery-favicon.svg', '/icons/gallery-favicon-32.png');
+  }
   upsertLink('manifest', `${API_BASE}/api/public/galleries/${safeToken}/manifest.webmanifest?v=${v}`);
-  upsertLink('apple-touch-icon', `${API_BASE}/api/public/galleries/${safeToken}/pwa-icon/180.png?v=${v}`);
+  upsertLink('apple-touch-icon', `${API_BASE}/api/public/galleries/${safeToken}/pwa-icon/180.png?v=${v}`, {
+    sizes: '180x180',
+  });
   upsertMeta('apple-mobile-web-app-title', title.slice(0, 18));
 }
 
 export function applyStudioPwaIdentity() {
   document.title = 'AGENTX STUDIO';
+  setBrowserFavicons('/icons/studio-favicon.svg', '/icons/studio-favicon-32.png');
   upsertLink('manifest', '/studio-manifest.webmanifest');
-  upsertLink('apple-touch-icon', '/icons/studio-apple-touch-icon.png');
+  upsertLink('apple-touch-icon', '/icons/studio-apple-touch-icon.png', { sizes: '180x180' });
   upsertMeta('apple-mobile-web-app-title', 'AGENTX Studio');
 }
 

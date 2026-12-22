@@ -3,6 +3,7 @@ import io
 import logging
 from pathlib import Path
 import tempfile
+import time
 import zipfile
 from typing import Any
 
@@ -107,9 +108,18 @@ async def process_image_job(
     photo_id = job["photo_id"]
     job_id = job["id"]
     source_override_key: str | None = job.get("source_key")
+    started = time.monotonic()
+    logger.info(
+        "Job reclamado | job=%s | photo=%s | intento=%s | preview_manual=%s",
+        job_id,
+        photo_id,
+        job.get("attempts", 1),
+        bool(source_override_key),
+    )
 
     photo = await db.select("photos", filters={"id": f"eq.{photo_id}"}, single=True)
     if not photo:
+        logger.warning("Job descartado | job=%s | photo=%s no encontrada en BD", job_id, photo_id)
         await db.update("processing_jobs", {"status": "done"}, filters={"id": f"eq.{job_id}"})
         return
 
@@ -128,6 +138,7 @@ async def process_image_job(
 
         if img is None:
             # RAW sin decodificador ni preview embebido: permite al fotógrafo asociar JPEG desde Lightroom
+            logger.info("Foto RAW requiere preview manual | photo=%s | formato=%s", photo_id, photo.get("raw_format"))
             await db.update(
                 "photos",
                 {
@@ -171,13 +182,32 @@ async def process_image_job(
             {"status": "done", "last_error": None},
             filters={"id": f"eq.{job_id}"},
         )
-        logger.info("Foto procesada: %s (%dx%d)", photo_id, width, height)
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        logger.info(
+            "Foto procesada | job=%s | photo=%s | %dx%d | orig=%dB thumb=%dB preview=%dB | %dms",
+            job_id,
+            photo_id,
+            width,
+            height,
+            len(raw_bytes),
+            len(thumb_bytes),
+            len(preview_bytes),
+            elapsed_ms,
+        )
 
     except Exception as exc:
-        logger.exception("Error procesando foto %s", photo_id)
         attempts = int(job.get("attempts") or 1)
         max_attempts = int(job.get("max_attempts") or 3)
         next_job_status = "failed" if attempts >= max_attempts else "queued"
+        logger.error(
+            "Error procesando foto | job=%s | photo=%s | intento=%d/%d | siguiente=%s | error=%s",
+            job_id,
+            photo_id,
+            attempts,
+            max_attempts,
+            next_job_status,
+            f"{type(exc).__name__}: {str(exc)[:240]}",
+        )
         await db.update(
             "processing_jobs",
             {"status": next_job_status, "last_error": str(exc)[:500]},

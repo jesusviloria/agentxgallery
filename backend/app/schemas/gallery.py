@@ -302,6 +302,7 @@ class PublicUnlockIn(BaseModel):
 class PublicUnlockOut(BaseModel):
     unlocked: bool
     visitor_session_id: str
+    session_token: str | None = None
 
 
 class PublicPhotoOut(BaseModel):

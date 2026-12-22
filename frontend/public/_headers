@@ -6,6 +6,16 @@
   Content-Type: application/manifest+json; charset=utf-8
   Cache-Control: no-cache
 
+/gallery-manifest.webmanifest
+  Content-Type: application/manifest+json; charset=utf-8
+  Cache-Control: no-cache
+
+/favicon.ico
+  Cache-Control: public, max-age=86400
+
+/icons/*
+  Cache-Control: public, max-age=86400
+
 /*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin

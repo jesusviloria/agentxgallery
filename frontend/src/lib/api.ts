@@ -19,6 +19,39 @@ import type {
 } from '../types/gallery';
 
 const API_BASE = ((import.meta.env.VITE_API_BASE_URL as string | undefined) || '').replace(/\/$/, '');
+const GALLERY_SESSION_PREFIX = 'axg_gallery_session_';
+const memoryGallerySessions = new Map<string, string>();
+
+export function getStoredGallerySession(token: string): string | null {
+  if (!token) return null;
+  const mem = memoryGallerySessions.get(token);
+  if (mem) return mem;
+  try {
+    return window.localStorage.getItem(`${GALLERY_SESSION_PREFIX}${token}`);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredGallerySession(token: string, sessionToken: string | null | undefined): void {
+  if (!token || !sessionToken) return;
+  memoryGallerySessions.set(token, sessionToken);
+  try {
+    window.localStorage.setItem(`${GALLERY_SESSION_PREFIX}${token}`, sessionToken);
+  } catch {
+    // Modo privado Safari o cuota llena: conserva sesión en memoria de la pestaña
+  }
+}
+
+export function clearStoredGallerySession(token: string): void {
+  if (!token) return;
+  memoryGallerySessions.delete(token);
+  try {
+    window.localStorage.removeItem(`${GALLERY_SESSION_PREFIX}${token}`);
+  } catch {
+    // ignore
+  }
+}
 
 export class ApiError extends Error {
   status: number;
@@ -30,15 +63,22 @@ export class ApiError extends Error {
 
 async function request<T>(
   path: string,
-  options: RequestInit & { auth?: boolean; optionalAuth?: boolean } = {}
+  options: RequestInit & { auth?: boolean; optionalAuth?: boolean; galleryToken?: string } = {}
 ): Promise<T> {
-  const headers = new Headers(options.headers || {});
-  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
+  const { auth, optionalAuth, galleryToken, ...fetchOptions } = options;
+  const headers = new Headers(fetchOptions.headers || {});
+  if (fetchOptions.body && !(fetchOptions.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  if (options.auth || options.optionalAuth) {
+  if (galleryToken) {
+    const gallerySession = getStoredGallerySession(galleryToken);
+    if (gallerySession && !headers.has('X-Gallery-Session')) {
+      headers.set('X-Gallery-Session', gallerySession);
+    }
+  }
+  if (auth || optionalAuth) {
     const token = await getAccessToken();
-    if (options.auth && !token) {
+    if (auth && !token) {
       throw new ApiError(401, 'Inicia sesión para continuar.');
     }
     if (token) {
@@ -46,11 +86,16 @@ async function request<T>(
     }
   }
 
-  const resp = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-    credentials: 'include',
-  });
+  let resp: Response;
+  try {
+    resp = await fetch(`${API_BASE}${path}`, {
+      ...fetchOptions,
+      headers,
+      credentials: 'include',
+    });
+  } catch {
+    throw new Error('No se pudo conectar con el servidor de AGENTX Gallery. Verifica tu conexión e intenta nuevamente.');
+  }
 
   if (!resp.ok) {
     let msg = `Error ${resp.status}`;
@@ -259,6 +304,12 @@ export const api = {
       auth: true,
     }),
 
+  abortPhotoUpload: (galleryId: string, photoId: string) =>
+    request<void>(`/api/admin/galleries/${galleryId}/photos/${photoId}/abort-upload`, {
+      method: 'DELETE',
+      auth: true,
+    }),
+
   presignManualPreview: (galleryId: string, photoId: string, file: File) =>
     request<{
       photo_id: string;
@@ -325,44 +376,63 @@ export const api = {
 
   // ---------------- Public Client Gallery ----------------
   getPublicLanding: (token: string) =>
-    request<PublicGalleryLanding>(`/api/public/galleries/${encodeURIComponent(token)}`),
-
-  unlockPublicGallery: (token: string, password?: string) =>
-    request<{ unlocked: boolean; visitor_session_id: string }>(
-      `/api/public/galleries/${encodeURIComponent(token)}/unlock`,
-      {
-        method: 'POST',
-        optionalAuth: true,
-        body: JSON.stringify({ password: password ?? null }),
-      }
-    ),
-
-  logoutPublicGallery: (token: string) =>
-    request<void>(`/api/public/galleries/${encodeURIComponent(token)}/logout`, {
-      method: 'POST',
+    request<PublicGalleryLanding>(`/api/public/galleries/${encodeURIComponent(token)}`, {
+      galleryToken: token,
     }),
+
+  unlockPublicGallery: async (token: string, password?: string) => {
+    const res = await request<{
+      unlocked: boolean;
+      visitor_session_id: string;
+      session_token?: string | null;
+    }>(`/api/public/galleries/${encodeURIComponent(token)}/unlock`, {
+      method: 'POST',
+      optionalAuth: true,
+      galleryToken: token,
+      body: JSON.stringify({ password: password ?? null }),
+    });
+    if (res.session_token) {
+      setStoredGallerySession(token, res.session_token);
+    }
+    return res;
+  },
+
+  logoutPublicGallery: async (token: string) => {
+    try {
+      await request<void>(`/api/public/galleries/${encodeURIComponent(token)}/logout`, {
+        method: 'POST',
+        galleryToken: token,
+      });
+    } finally {
+      clearStoredGallerySession(token);
+    }
+  },
 
   getPublicPhotos: (token: string) =>
     request<PublicGalleryContent>(`/api/public/galleries/${encodeURIComponent(token)}/photos`, {
       optionalAuth: true,
+      galleryToken: token,
     }),
 
   recordPhotoView: (token: string, photoId: string) =>
     request<void>(`/api/public/galleries/${encodeURIComponent(token)}/photos/${photoId}/view`, {
       method: 'POST',
       optionalAuth: true,
+      galleryToken: token,
     }),
 
   addFavorite: (token: string, photoId: string) =>
     request<void>(`/api/public/galleries/${encodeURIComponent(token)}/favorites/${photoId}`, {
       method: 'POST',
       auth: true,
+      galleryToken: token,
     }),
 
   removeFavorite: (token: string, photoId: string) =>
     request<void>(`/api/public/galleries/${encodeURIComponent(token)}/favorites/${photoId}`, {
       method: 'DELETE',
       auth: true,
+      galleryToken: token,
     }),
 
   requestSingleDownload: (token: string, photoId: string, quality: RequestedQuality) =>
@@ -371,6 +441,7 @@ export const api = {
       {
         method: 'POST',
         auth: true,
+        galleryToken: token,
         body: JSON.stringify({ photo_id: photoId, quality }),
       }
     ),
@@ -384,13 +455,18 @@ export const api = {
     if (!authToken) {
       throw new ApiError(401, 'Inicia sesión con tu cuenta para descargar la galería.');
     }
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${authToken}`,
+    };
+    const gallerySession = getStoredGallerySession(token);
+    if (gallerySession) {
+      headers['X-Gallery-Session'] = gallerySession;
+    }
     const resp = await fetch(`${API_BASE}/api/public/galleries/${encodeURIComponent(token)}/downloads/bulk`, {
       method: 'POST',
       credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
-      },
+      headers,
       body: JSON.stringify({ quality, only_favorites: onlyFavorites }),
     });
     if (resp.status === 413) {
@@ -419,6 +495,7 @@ export const api = {
       {
         method: 'POST',
         auth: true,
+        galleryToken: token,
         body: JSON.stringify({ quality, only_favorites: onlyFavorites }),
       }
     ),
@@ -426,6 +503,6 @@ export const api = {
   getBulkDownloadJob: (token: string, jobId: string) =>
     request<BulkDownloadJob>(
       `/api/public/galleries/${encodeURIComponent(token)}/downloads/bulk/jobs/${jobId}`,
-      { auth: true }
+      { auth: true, galleryToken: token }
     ),
 };

@@ -5,6 +5,7 @@ import { VisitorAuthModal } from '../components/VisitorAuthModal';
 import { useTheme } from '../hooks/useTheme';
 import { useToast } from '../hooks/useToast';
 import { api } from '../lib/api';
+import { applyDefaultGalleryPwaIdentity } from '../lib/pwa';
 import { supabase } from '../lib/supabase';
 import type { AccountMe } from '../types/gallery';
 
@@ -32,6 +33,7 @@ export function VisitorAccountPage() {
   }, []);
 
   useEffect(() => {
+    applyDefaultGalleryPwaIdentity('Mi cuenta — AGENTX Gallery');
     void loadAccount();
   }, [loadAccount]);
 

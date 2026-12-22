@@ -10,27 +10,51 @@ from PIL import Image, ImageDraw, ImageOps
 
 from app.services.storage import StorageService
 
-ALLOWED_ICON_SIZES = {180, 192, 512}
+ALLOWED_ICON_SIZES = {32, 64, 180, 192, 512}
 
 
 def build_default_gallery_icon(size: int) -> bytes:
-    """Icono neutro minimalista de AGENTX Gallery cuando aún no existe portada manual."""
-    img = Image.new("RGB", (size, size), color=(17, 17, 20))
+    """Icono oficial minimalista de AGENTX Gallery cuando aún no existe portada manual."""
+    scale = 4 if size < 128 else 2
+    canvas = size * scale
+    img = Image.new("RGB", (canvas, canvas), color=(14, 14, 17))
     draw = ImageDraw.Draw(img)
-    pad = int(size * 0.16)
-    stroke = max(4, int(size * 0.032))
-    # Marco minimalista estilo visor fotográfico iOS
+
+    # Marco de galería fotográfica limpio y elegante
+    pad = int(canvas * 0.14)
+    stroke = max(4, int(canvas * 0.042))
     draw.rounded_rectangle(
-        [pad, pad, size - pad, size - pad],
-        radius=int(size * 0.18),
+        [pad, pad, canvas - pad, canvas - pad],
+        radius=int(canvas * 0.16),
         outline=(245, 245, 247),
         width=stroke,
     )
-    cx, cy = size // 2, size // 2
-    r = int(size * 0.16)
-    draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(245, 245, 247), width=stroke)
+    # Silueta minimalista de paisaje/composición fotográfica interior
+    inner_left = int(canvas * 0.24)
+    inner_right = int(canvas * 0.76)
+    inner_bottom = int(canvas * 0.73)
+    draw.polygon(
+        [
+            (inner_left, inner_bottom),
+            (int(canvas * 0.43), int(canvas * 0.47)),
+            (int(canvas * 0.56), int(canvas * 0.61)),
+            (int(canvas * 0.65), int(canvas * 0.52)),
+            (inner_right, inner_bottom),
+        ],
+        fill=(245, 245, 247),
+    )
+    # Sol / punto focal minimalista superior derecho
+    sun_r = max(4, int(canvas * 0.065))
+    sun_cx = int(canvas * 0.64)
+    sun_cy = int(canvas * 0.35)
+    draw.ellipse(
+        [sun_cx - sun_r, sun_cy - sun_r, sun_cx + sun_r, sun_cy + sun_r],
+        fill=(245, 245, 247),
+    )
+
+    out = img.resize((size, size), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
-    img.save(buf, format="PNG", optimize=True)
+    out.save(buf, format="PNG", optimize=True)
     return buf.getvalue()
 
 

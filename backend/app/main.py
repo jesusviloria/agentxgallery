@@ -1,4 +1,6 @@
 from contextlib import asynccontextmanager
+import logging
+import time
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -13,6 +15,8 @@ from app.routers import (
     public_gallery,
     superadmin,
 )
+
+logger = logging.getLogger("agentx.api")
 
 
 @asynccontextmanager
@@ -32,17 +36,31 @@ def create_app() -> FastAPI:
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
+        allow_origin_regex=settings.cors_origin_regex or None,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["Content-Disposition"],
     )
 
     @app.middleware("http")
     async def add_security_headers(request: Request, call_next):
+        started = time.monotonic()
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("X-Frame-Options", "DENY")
+        if response.status_code >= 400:
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            origin = request.headers.get("origin", "-")
+            logger.warning(
+                "HTTP %d %s %s (%dms) origin=%s",
+                response.status_code,
+                request.method,
+                request.url.path,
+                elapsed_ms,
+                origin,
+            )
         return response
 
     app.include_router(health.router)

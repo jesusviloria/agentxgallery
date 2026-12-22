@@ -518,9 +518,174 @@ def test_multitenant_permissions_downloads_pwa_and_webhooks_end_to_end() -> None
         app.dependency_overrides.clear()
 
 
+def test_cross_site_gallery_session_thumbnails_abort_and_icons() -> None:
+    from app.security.passwords import hash_password
+    from app.services.galleries import sign_photo_urls
+
+    # 1) Validación de COOKIE_SAMESITE seguro
+    assert Settings(_env_file=None, cookie_secure=True, cookie_samesite="none").effective_cookie_samesite == "none"
+    assert Settings(_env_file=None, cookie_secure=False, cookie_samesite="none").effective_cookie_samesite == "lax"
+
+    # 2) sign_photo_urls NO debe firmar b2_original_key cuando status es 'uploading' o 'failed'
+    storage = FakeStorage()
+    uploading_photo = {
+        "id": "p-up",
+        "mime_type": "image/jpeg",
+        "is_raw": False,
+        "processing_status": "uploading",
+        "b2_original_key": "tenants/a/galleries/g/originals/p-up.jpg",
+        "b2_preview_key": None,
+        "b2_thumb_key": None,
+    }
+    tu, pu = sign_photo_urls(storage, uploading_photo, allow_original_fallback_for_display=True)
+    assert tu is None and pu is None
+
+    # 3) Flujo cross-site sin cookies (Safari iOS ITP / pages.dev -> up.railway.app) usando X-Gallery-Session
+    db = FakeDB()
+    now = datetime.now(timezone.utc)
+    photog_a = AuthenticatedUser("photog-a", "a@studio.test", "Foto A", "photographer", "active")
+    gal_1 = {
+        "id": "gal-pass-1",
+        "owner_id": "photog-a",
+        "public_token": "tok-pass-1",
+        "title": "Sesión Cliente 1",
+        "description": "",
+        "welcome_message": "Hola",
+        "cover_photo_id": None,
+        "cover_updated_at": now.isoformat(),
+        "status": "pub",
+        "access_mode": "pass",
+        "password_hash": hash_password("clave1234"),
+        "expires_at": None,
+        "is_revoked": False,
+        "download_mode": "all",
+        "download_quality": "both",
+        "allow_single_download": True,
+        "allow_bulk_download": True,
+        "allow_favorites": True,
+        "token_version": 1,
+        "session_ttl_hours": 168,
+        "free_access_started_at": now.isoformat(),
+        "free_access_ends_at": (now + timedelta(days=30)).isoformat(),
+        "access_status": "free_active",
+        "subscription_status": "none",
+        "created_at": now.isoformat(),
+        "updated_at": now.isoformat(),
+    }
+    gal_2 = {
+        **gal_1,
+        "id": "gal-pass-2",
+        "public_token": "tok-pass-2",
+        "title": "Sesión Cliente 2",
+    }
+    db.tables["galleries"].extend([gal_1, gal_2])
+    db.tables["photos"].extend(
+        [
+            {
+                "id": "p-ready-1",
+                "gallery_id": "gal-pass-1",
+                "owner_id": "photog-a",
+                "original_filename": "foto1.jpg",
+                "mime_type": "image/jpeg",
+                "size_bytes": 12000,
+                "is_raw": False,
+                "raw_format": None,
+                "preview_source": "auto",
+                "b2_original_key": "tenants/photog-a/galleries/gal-pass-1/originals/p-ready-1.jpg",
+                "b2_preview_key": "tenants/photog-a/galleries/gal-pass-1/previews/p-ready-1.webp",
+                "b2_thumb_key": "tenants/photog-a/galleries/gal-pass-1/thumbs/p-ready-1.webp",
+                "processing_status": "ready",
+                "sort_order": 0,
+                "download_allowed": True,
+                "deleted_at": None,
+                "created_at": now.isoformat(),
+            },
+            {
+                "id": "p-orphan-upload",
+                "gallery_id": "gal-pass-1",
+                "owner_id": "photog-a",
+                "original_filename": "fallida.jpg",
+                "mime_type": "image/jpeg",
+                "size_bytes": 15000,
+                "is_raw": False,
+                "raw_format": None,
+                "preview_source": "auto",
+                "b2_original_key": "tenants/photog-a/galleries/gal-pass-1/originals/p-orphan-upload.jpg",
+                "b2_preview_key": None,
+                "b2_thumb_key": None,
+                "processing_status": "uploading",
+                "sort_order": 1,
+                "download_allowed": True,
+                "deleted_at": None,
+                "created_at": now.isoformat(),
+            },
+        ]
+    )
+    storage.objects["tenants/photog-a/galleries/gal-pass-1/originals/p-ready-1.jpg"] = b"ok"
+
+    app.dependency_overrides[get_db] = lambda: db
+    app.dependency_overrides[get_storage] = lambda: storage
+    app.dependency_overrides[get_optional_authenticated_user] = lambda: None
+    app.dependency_overrides[get_current_photographer] = lambda: photog_a
+
+    try:
+        client = TestClient(app)
+
+        # Contraseña incorrecta -> 401
+        bad = client.post("/api/public/galleries/tok-pass-1/unlock", json={"password": "wrong"})
+        assert bad.status_code == 401
+
+        # Contraseña correcta -> 200 con session_token firmado
+        ok = client.post("/api/public/galleries/tok-pass-1/unlock", json={"password": "clave1234"})
+        assert ok.status_code == 200
+        tok = ok.json().get("session_token")
+        assert tok and len(tok) > 20
+
+        # Simula Safari iOS bloqueando cookies de terceros (limpia jar de cookies)
+        client.cookies.clear()
+
+        # Sin cookie ni cabecera -> 401
+        assert client.get("/api/public/galleries/tok-pass-1/photos").status_code == 401
+
+        # Con cabecera X-Gallery-Session (sin cookie) -> 200 y landing.unlocked=True
+        hdr = {"X-Gallery-Session": tok}
+        land = client.get("/api/public/galleries/tok-pass-1", headers=hdr)
+        assert land.status_code == 200 and land.json()["unlocked"] is True
+
+        photos_res = client.get("/api/public/galleries/tok-pass-1/photos", headers=hdr)
+        assert photos_res.status_code == 200
+        assert len(photos_res.json()["photos"]) == 1  # excluye 'uploading'
+
+        # Aislamiento estricto: el token de galería 1 NO abre galería 2
+        cross = client.get("/api/public/galleries/tok-pass-2/photos", headers=hdr)
+        assert cross.status_code == 401
+
+        # Si el fotógrafo cambia contraseña / revoca enlace (token_version++), el token deja de servir
+        gal_1["token_version"] = 2
+        revoked_res = client.get("/api/public/galleries/tok-pass-1/photos", headers=hdr)
+        assert revoked_res.status_code == 401
+
+        # Icono favicon 64px de galería sin portada
+        fav64 = client.get("/api/public/galleries/tok-pass-1/pwa-icon/64.png")
+        assert fav64.status_code == 200 and fav64.headers["content-type"] == "image/png"
+        assert Image.open(io.BytesIO(fav64.content)).size == (64, 64)
+
+        # abort-upload limpia 'uploading' sin objeto en B2, pero JAMÁS borra una foto 'ready'
+        ab1 = client.delete("/api/admin/galleries/gal-pass-1/photos/p-orphan-upload/abort-upload")
+        assert ab1.status_code == 204
+        assert not any(p["id"] == "p-orphan-upload" for p in db.tables["photos"])
+
+        ab2 = client.delete("/api/admin/galleries/gal-pass-1/photos/p-ready-1/abort-upload")
+        assert ab2.status_code == 204
+        assert any(p["id"] == "p-ready-1" for p in db.tables["photos"])
+    finally:
+        app.dependency_overrides.clear()
+
+
 if __name__ == "__main__":
     test_commercial_30_day_lifecycle_and_file_preservation()
     test_pwa_icon_generation_cover_and_fallback()
     test_wompi_mercadopago_and_sandbox_webhook_signatures()
     test_multitenant_permissions_downloads_pwa_and_webhooks_end_to_end()
+    test_cross_site_gallery_session_thumbnails_abort_and_icons()
     print("ALL_2_0_SUITE_TESTS_PASSED")

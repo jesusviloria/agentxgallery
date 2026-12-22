@@ -10,7 +10,7 @@ import { QualityPickerModal } from '../components/QualityPickerModal';
 import { VisitorAuthModal } from '../components/VisitorAuthModal';
 import { useTheme } from '../hooks/useTheme';
 import { useToast } from '../hooks/useToast';
-import { ApiError, api } from '../lib/api';
+import { ApiError, api, clearStoredGallerySession } from '../lib/api';
 import {
   applyGalleryPwaIdentity,
   cacheGalleryMediaForOffline,
@@ -106,9 +106,10 @@ export function PublicGalleryPage() {
       .then(async (data) => {
         if (!active) return;
         setLanding(data);
-        applyGalleryPwaIdentity(token, data.title, data.cover_version);
+        applyGalleryPwaIdentity(token, data.title, data.cover_version, data.has_cover);
 
         if (data.blocked_reason) {
+          clearStoredGallerySession(token);
           clearGalleryOfflineCache(token);
           setView('lock');
           return;
@@ -120,7 +121,8 @@ export function PublicGalleryPage() {
             if (active) setView('mosaic');
             return;
           } catch {
-            // Si la cookie caducó, permanece en pantalla de bienvenida
+            // Si la sesión caducó o fue revocada, limpia el token local y permanece en pantalla de bienvenida
+            clearStoredGallerySession(token);
           }
         }
         setView('lock');
@@ -139,6 +141,7 @@ export function PublicGalleryPage() {
           }
         }
         if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
+          clearStoredGallerySession(token);
           clearGalleryOfflineCache(token);
         }
         setErrorMsg(err instanceof Error ? err.message : 'Esta galería no está disponible.');
@@ -349,6 +352,7 @@ export function PublicGalleryPage() {
 
   const handleExitAndClearSession = useCallback(async () => {
     setViewerIndex(null);
+    clearStoredGallerySession(token);
     clearGalleryOfflineCache(token);
     try {
       await api.logoutPublicGallery(token);

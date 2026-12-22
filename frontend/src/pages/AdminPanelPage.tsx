@@ -46,6 +46,8 @@ export function AdminPanelPage() {
   const [galleries, setGalleries] = useState<AdminGallerySummary[]>([]);
   const [detail, setDetail] = useState<AdminGalleryDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [homeError, setHomeError] = useState<string | null>(null);
+  const [brokenThumbIds, setBrokenThumbIds] = useState<Set<string>>(new Set());
 
   const [newTitle, setNewTitle] = useState('');
   const [newDescription, setNewDescription] = useState('');
@@ -129,6 +131,7 @@ export function AdminPanelPage() {
 
   const loadHome = useCallback(async () => {
     setLoading(true);
+    setHomeError(null);
     try {
       const [list, dash] = await Promise.all([
         api.listGalleries(),
@@ -138,7 +141,9 @@ export function AdminPanelPage() {
       setDashboard(dash);
     } catch (err) {
       if (!(await handleAuthError(err))) {
-        showToast(err instanceof Error ? err.message : 'Error cargando galerías');
+        const msg = err instanceof Error ? err.message : 'Error cargando galerías';
+        setHomeError(msg);
+        showToast(msg);
       }
     } finally {
       setLoading(false);
@@ -151,6 +156,7 @@ export function AdminPanelPage() {
       try {
         const d = await api.getGallery(id);
         setDetail(d);
+        setBrokenThumbIds(new Set());
         setTitleDraft(d.title);
         setDescriptionDraft(d.description || '');
         setWelcomeDraft(d.welcome_message);
@@ -275,8 +281,10 @@ export function AdminPanelPage() {
         currentName: file.name,
         percent: Math.round((i / files.length) * 100),
       });
+      let presignedPhotoId: string | null = null;
       try {
         const presign = await api.presignPhoto(detail.id, file);
+        presignedPhotoId = presign.photo_id;
         await uploadDirectToPresignedUrl(
           presign.upload_url,
           presign.headers,
@@ -291,6 +299,9 @@ export function AdminPanelPage() {
         await api.completePhoto(detail.id, presign.photo_id);
         uploaded++;
       } catch (err) {
+        if (presignedPhotoId) {
+          void api.abortPhotoUpload(detail.id, presignedPhotoId).catch(() => {});
+        }
         if (controller.signal.aborted) break;
         failed.push(file);
         showToast(`${file.name}: ${err instanceof Error ? err.message : 'Error al subir'}`);
@@ -527,6 +538,13 @@ export function AdminPanelPage() {
           <div className="list">
             {loading ? (
               <div className="row muted">Cargando...</div>
+            ) : homeError ? (
+              <div className="row">
+                <span className="muted">{homeError}</span>
+                <button type="button" className="chip-btn active" onClick={() => void loadHome()}>
+                  Reintentar
+                </button>
+              </div>
             ) : galleries.length === 0 ? (
               <div className="row muted">Aún no has creado ninguna galería.</div>
             ) : (
@@ -840,22 +858,54 @@ export function AdminPanelPage() {
                 </div>
               )}
 
-              {detail.photos.map((photo, idx) => (
+              {detail.photos.map((photo, idx) => {
+                const thumbSrc =
+                  photo.processing_status !== 'uploading' &&
+                  photo.processing_status !== 'failed' &&
+                  !brokenThumbIds.has(photo.id)
+                    ? photo.thumb_url || photo.preview_url || null
+                    : null;
+                const placeholderLabel =
+                  photo.processing_status === 'uploading'
+                    ? 'Sin subir'
+                    : photo.processing_status === 'pending' || photo.processing_status === 'processing'
+                      ? 'Proc.'
+                      : photo.processing_status === 'failed'
+                        ? 'Error'
+                        : photo.raw_format || 'IMG';
+
+                return (
                 <div key={photo.id} className="row" style={{ alignItems: 'center' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-                    {photo.thumb_url || photo.preview_url ? (
+                    {thumbSrc ? (
                       <img
-                        src={photo.thumb_url || photo.preview_url || ''}
+                        src={thumbSrc}
                         alt=""
                         className="photo-thumb-sm"
                         loading="lazy"
+                        onError={() =>
+                          setBrokenThumbIds((prev) => {
+                            if (prev.has(photo.id)) return prev;
+                            const next = new Set(prev);
+                            next.add(photo.id);
+                            return next;
+                          })
+                        }
                       />
                     ) : (
                       <div
                         className="photo-thumb-sm"
-                        style={{ display: 'grid', placeItems: 'center', fontSize: 10, color: 'var(--mut)' }}
+                        style={{
+                          display: 'grid',
+                          placeItems: 'center',
+                          fontSize: 10,
+                          fontWeight: 600,
+                          color: 'var(--mut)',
+                          textAlign: 'center',
+                          padding: 2,
+                        }}
                       >
-                        {photo.raw_format || '...'}
+                        {placeholderLabel}
                       </div>
                     )}
                     <div style={{ minWidth: 0 }}>
@@ -866,11 +916,17 @@ export function AdminPanelPage() {
                         <span>{formatBytes(photo.size_bytes)}</span>
                         {photo.is_raw && <span className="badge">{photo.raw_format || 'RAW'}</span>}
                         {photo.is_cover && <span className="badge accent">Portada</span>}
+                        {photo.processing_status === 'uploading' && (
+                          <span className="badge warn">Subida incompleta</span>
+                        )}
                         {photo.processing_status === 'pending' || photo.processing_status === 'processing' ? (
                           <span className="badge">Procesando</span>
                         ) : null}
                         {photo.processing_status === 'needs_preview' && (
                           <span className="badge warn">Falta preview JPG</span>
+                        )}
+                        {photo.processing_status === 'failed' && (
+                          <span className="badge warn">Error de proceso</span>
                         )}
                       </div>
                     </div>
@@ -932,7 +988,8 @@ export function AdminPanelPage() {
                     </button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             <input

@@ -1,10 +1,16 @@
+import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { GlassButton } from '../components/GlassButton';
 import { useTheme } from '../hooks/useTheme';
+import { applyDefaultGalleryPwaIdentity } from '../lib/pwa';
 
 export function HomePage() {
   const navigate = useNavigate();
   const { toggleTheme } = useTheme();
+
+  useEffect(() => {
+    applyDefaultGalleryPwaIdentity('AGENTX Gallery');
+  }, []);
 
   return (
     <div style={{ minHeight: '100dvh', background: 'var(--bg)', color: 'var(--fg)' }}>

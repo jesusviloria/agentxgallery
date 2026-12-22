@@ -12,11 +12,13 @@ class Settings(BaseSettings):
     app_env: str = "development"
     app_port: int = 8001
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origin_regex: str = ""
     public_app_url: str = "http://localhost:5173"
 
     session_secret: str = ""
     cookie_secure: bool = False
     cookie_domain: str = ""
+    cookie_samesite: str = "lax"
 
     # SaaS & roles
     enable_photographer_signup: bool = True
@@ -60,6 +62,15 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def effective_cookie_samesite(self) -> str:
+        val = (self.cookie_samesite or "lax").strip().lower()
+        if val == "none" and self.cookie_secure:
+            return "none"
+        if val in ("strict", "lax"):
+            return val
+        return "lax"
 
     @property
     def superadmin_email_set(self) -> set[str]:

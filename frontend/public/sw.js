@@ -9,13 +9,19 @@
      (por cierre de sesión, revocación o expiración).
    ============================================================================ */
 
-const SHELL_CACHE = 'axg-shell-v2';
+const SHELL_CACHE = 'axg-shell-v3';
 const MAX_MEDIA_ENTRIES = 120;
 const MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(SHELL_CACHE).then((cache) => cache.addAll(['/', '/index.html']).catch(() => {}))
+    caches
+      .open(SHELL_CACHE)
+      .then((cache) =>
+        cache
+          .addAll(['/', '/index.html', '/favicon.ico', '/icons/gallery-favicon.svg', '/icons/studio-favicon.svg'])
+          .catch(() => {})
+      )
   );
   self.skipWaiting();
 });
@@ -92,13 +98,16 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  // Nunca interceptar ni cachear descargas, webhooks, billing, auth ni admin mutations
+  // Nunca interceptar ni cachear descargas, webhooks, billing, auth, admin, favicons ni iconos PWA
   if (
     url.pathname.includes('/downloads/') ||
     url.pathname.includes('/api/admin/') ||
     url.pathname.includes('/api/superadmin/') ||
     url.pathname.includes('/api/billing/') ||
     url.pathname.includes('/auth/v1/') ||
+    url.pathname.includes('/pwa-icon/') ||
+    url.pathname.startsWith('/icons/') ||
+    url.pathname === '/favicon.ico' ||
     url.search.includes('response-content-disposition')
   ) {
     return;

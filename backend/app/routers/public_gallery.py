@@ -192,38 +192,59 @@ async def _require_unlocked_session(
 @router.get("/{token}/manifest.webmanifest")
 async def get_gallery_pwa_manifest(
     token: str,
+    request: Request,
     db: SupabaseDB = Depends(get_db),
 ) -> JSONResponse:
     """
     Manifest individual por galería para instalación PWA.
     start_url y scope apuntan exclusivamente a /g/{token}.
+    En producción cross-origin (Cloudflare Pages + Railway), resuelve start_url/scope con PUBLIC_APP_URL
+    y las URLs de iconos con el origen HTTPS real del backend.
     """
     gallery = await _get_gallery_by_token(db, token)
     blocked = compute_blocked_reason(gallery)
     title = gallery["title"] if not blocked else "AGENTX Gallery"
     short_name = title[:16].strip() or "Galería"
     v = _cover_version(gallery)
+    settings = get_settings()
+
+    use_abs = (
+        settings.app_env == "production"
+        and settings.public_app_url.startswith("https://")
+    )
+    if use_abs:
+        public_base = settings.public_app_url.rstrip("/")
+        proto = request.headers.get("x-forwarded-proto") or request.url.scheme
+        host = request.headers.get("x-forwarded-host") or request.url.netloc
+        api_base = f"{proto}://{host}".rstrip("/")
+        start_url = f"{public_base}/g/{token}"
+        scope = f"{public_base}/g/{token}"
+        icon_prefix = f"{api_base}/api/public/galleries/{token}/pwa-icon"
+    else:
+        start_url = f"/g/{token}"
+        scope = f"/g/{token}"
+        icon_prefix = f"/api/public/galleries/{token}/pwa-icon"
 
     manifest = {
         "id": f"/g/{token}",
         "name": title,
         "short_name": short_name,
         "description": gallery.get("description") or gallery.get("welcome_message") or "Galería privada AGENTX Gallery",
-        "start_url": f"/g/{token}",
-        "scope": f"/g/{token}",
+        "start_url": start_url,
+        "scope": scope,
         "display": "standalone",
         "orientation": "any",
         "background_color": "#000000",
         "theme_color": "#000000",
         "icons": [
             {
-                "src": f"/api/public/galleries/{token}/pwa-icon/192.png?v={v}",
+                "src": f"{icon_prefix}/192.png?v={v}",
                 "sizes": "192x192",
                 "type": "image/png",
                 "purpose": "any maskable",
             },
             {
-                "src": f"/api/public/galleries/{token}/pwa-icon/512.png?v={v}",
+                "src": f"{icon_prefix}/512.png?v={v}",
                 "sizes": "512x512",
                 "type": "image/png",
                 "purpose": "any maskable",
@@ -435,7 +456,7 @@ async def unlock_public_gallery(
         event_payload.pop("visitor_user_id", None)
         await db.insert("gallery_events", event_payload)
 
-    set_gallery_session_cookie(
+    session_token = set_gallery_session_cookie(
         response,
         gallery_id=gallery["id"],
         visitor_session_id=visitor_session_id,
@@ -443,7 +464,11 @@ async def unlock_public_gallery(
         ttl_hours=int(gallery.get("session_ttl_hours") or 168),
     )
 
-    return PublicUnlockOut(unlocked=True, visitor_session_id=visitor_session_id)
+    return PublicUnlockOut(
+        unlocked=True,
+        visitor_session_id=visitor_session_id,
+        session_token=session_token,
+    )
 
 
 @router.post("/{token}/logout", status_code=status.HTTP_204_NO_CONTENT)

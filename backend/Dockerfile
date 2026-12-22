@@ -19,6 +19,6 @@ COPY app ./app
 
 EXPOSE 8001
 
-# Para ejecutar el API: uvicorn app.main:app --host 0.0.0.0 --port 8001
+# Para ejecutar el API (soporta $PORT dinámico de Railway/Render/Fly):
 # Para ejecutar el Worker: sobrescribir CMD con ["python", "-m", "app.worker"]
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8001"]
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8001}"]

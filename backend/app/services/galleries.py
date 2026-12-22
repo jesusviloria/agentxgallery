@@ -160,7 +160,11 @@ def sign_photo_urls(
     thumb_url = storage.presign_get(thumb_key, ttl) if thumb_key else None
     preview_url = storage.presign_get(preview_key, ttl) if preview_key else None
 
-    if allow_original_fallback_for_display and not photo.get("is_raw"):
+    if (
+        allow_original_fallback_for_display
+        and not photo.get("is_raw")
+        and photo.get("processing_status") not in ("uploading", "failed")
+    ):
         orig_key = photo.get("b2_original_key")
         if orig_key and not preview_url and photo.get("mime_type") in (
             "image/jpeg",

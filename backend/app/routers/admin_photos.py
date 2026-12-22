@@ -199,6 +199,45 @@ async def complete_photo_upload(
     return serialized[0]
 
 
+@router.delete("/photos/{photo_id}/abort-upload", status_code=status.HTTP_204_NO_CONTENT)
+async def abort_photo_upload(
+    gallery_id: str,
+    photo_id: str,
+    photographer: AuthenticatedPhotographer = Depends(get_current_photographer),
+    db: SupabaseDB = Depends(get_db),
+    storage: StorageService = Depends(get_storage),
+) -> None:
+    """
+    Limpia un registro en estado 'uploading' únicamente si el archivo nunca llegó a B2.
+    Jamás elimina fotografías reales ya subidas ni registros en otro estado.
+    """
+    await require_owned_gallery(db, gallery_id, photographer.user_id)
+    photo = await db.select(
+        "photos",
+        filters={
+            "id": f"eq.{photo_id}",
+            "gallery_id": f"eq.{gallery_id}",
+            "owner_id": f"eq.{photographer.user_id}",
+            "processing_status": "eq.uploading",
+        },
+        single=True,
+    )
+    if not photo:
+        return
+    exists, _ = storage.object_exists(photo["b2_original_key"])
+    if exists:
+        return
+    await db.delete(
+        "photos",
+        filters={
+            "id": f"eq.{photo_id}",
+            "gallery_id": f"eq.{gallery_id}",
+            "owner_id": f"eq.{photographer.user_id}",
+            "processing_status": "eq.uploading",
+        },
+    )
+
+
 @router.post("/photos/{photo_id}/preview/presign", response_model=ManualPreviewPresignOut)
 async def presign_manual_preview(
     gallery_id: str,
