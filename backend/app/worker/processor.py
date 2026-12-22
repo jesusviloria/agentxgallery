@@ -22,6 +22,7 @@ except Exception:
     rawpy = None
 
 from app.db import SupabaseDB
+from app.services.cdn_tokens import compute_photo_object_version, notify_cdn_revocation
 from app.services.storage import StorageService
 
 logger = logging.getLogger("agentx.worker")
@@ -165,7 +166,8 @@ async def process_image_job(
         storage.upload_bytes(thumb_key, thumb_bytes, "image/webp")
         storage.upload_bytes(preview_key, preview_bytes, "image/webp")
 
-        await db.update(
+        old_version = compute_photo_object_version(photo)
+        updated_photo = await db.update(
             "photos",
             {
                 "width": width,
@@ -174,9 +176,25 @@ async def process_image_job(
                 "b2_preview_key": preview_key,
                 "processing_status": "ready",
                 "processing_error": None,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
             },
             filters={"id": f"eq.{photo_id}"},
+            single=True,
         )
+        if updated_photo:
+            new_version = compute_photo_object_version(updated_photo)
+            if new_version != old_version and (
+                photo.get("b2_preview_key") or photo.get("preview_source") == "manual_override"
+            ):
+                await notify_cdn_revocation(
+                    gallery_id=gallery_id,
+                    tenant_id=owner_id,
+                    photo_id=photo_id,
+                    revoked=False,
+                    current_version=new_version,
+                    previous_version=old_version,
+                    purge_cache=True,
+                )
         await db.update(
             "processing_jobs",
             {"status": "done", "last_error": None},

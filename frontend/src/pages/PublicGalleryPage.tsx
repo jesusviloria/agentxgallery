@@ -13,7 +13,6 @@ import { useToast } from '../hooks/useToast';
 import { ApiError, api, clearStoredGallerySession } from '../lib/api';
 import {
   applyGalleryPwaIdentity,
-  cacheGalleryMediaForOffline,
   clearGalleryOfflineCache,
   loadOfflineGallerySnapshot,
   saveOfflineGallerySnapshot,
@@ -58,6 +57,7 @@ export function PublicGalleryPage() {
   const [pendingDownload, setPendingDownload] = useState<PendingDownload>(null);
   const [downloadingBulk, setDownloadingBulk] = useState(false);
   const likingInFlightRef = useRef<Set<string>>(new Set());
+  const lastUrlRefreshRef = useRef<number>(0);
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalReason, setAuthModalReason] = useState<string | undefined>(undefined);
@@ -88,13 +88,42 @@ export function PublicGalleryPage() {
     setFavorites(new Set(data.favorite_photo_ids));
     applyGalleryPwaIdentity(token, data.title, data.cover_version);
 
-    // Guarda snapshot seguro y cachea SOLO miniaturas y previews (nunca originales)
-    saveOfflineGallerySnapshot(token, data);
-    const mediaUrls = data.photos
-      .flatMap((p) => [p.thumb_url, p.preview_url])
-      .filter((u): u is string => Boolean(u));
-    cacheGalleryMediaForOffline(token, mediaUrls);
+    // Guarda snapshot offline SIN tokens de acceso ni firmas en query strings
+    // El Service Worker cachea pasivamente las miniaturas ya cargadas sin competir con la CDN.
+    const stripQuery = (u: string | null) => {
+      if (!u) return null;
+      try {
+        const parsed = new URL(u, window.location.origin);
+        return `${parsed.origin}${parsed.pathname}`;
+      } catch {
+        return null;
+      }
+    };
+    const sanitizedSnapshot: PublicGalleryContent = {
+      ...data,
+      photos: data.photos.map((p) => ({
+        ...p,
+        thumb_url: stripQuery(p.thumb_url),
+        preview_url: null,
+      })),
+    };
+    saveOfflineGallerySnapshot(token, sanitizedSnapshot);
   }, [token]);
+
+  const refreshSignedUrls = useCallback(() => {
+    if (isOffline) return;
+    const now = Date.now();
+    // Evita tormentas de peticiones si varias imágenes fallan a la vez (mín. 15s entre renovaciones)
+    if (now - lastUrlRefreshRef.current < 15_000) return;
+    lastUrlRefreshRef.current = now;
+    void api
+      .getPublicPhotos(token)
+      .then((data) => {
+        setContent(data);
+        setFavorites(new Set(data.favorite_photo_ids));
+      })
+      .catch(() => {});
+  }, [isOffline, token]);
 
   useEffect(() => {
     let active = true;
@@ -539,6 +568,7 @@ export function PublicGalleryPage() {
               : 'Esta galería aún no tiene fotografías.'
           }
           onOpenViewer={openViewer}
+          onRetryUrls={refreshSignedUrls}
         />
       </div>
 
@@ -574,6 +604,7 @@ export function PublicGalleryPage() {
               void api.recordPhotoView(token, photo.id).catch(() => {});
             }
           }}
+          onRetryUrls={refreshSignedUrls}
         />
       )}
 

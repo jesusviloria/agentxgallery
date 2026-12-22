@@ -47,7 +47,11 @@ async def get_my_account(
                 )
                 if cover:
                     cover_thumb_url, _ = sign_photo_urls(
-                        storage, cover, allow_original_fallback_for_display=True
+                        storage,
+                        cover,
+                        allow_original_fallback_for_display=True,
+                        gallery=gallery,
+                        actor_sub=f"user:{user.user_id}",
                     )
             commercial = evaluate_commercial_state(gallery)
             visited.append(

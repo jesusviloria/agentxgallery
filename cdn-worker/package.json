@@ -1,0 +1,12 @@
+{
+  "name": "agentx-gallery-media-cdn",
+  "version": "2.1.0",
+  "private": true,
+  "type": "module",
+  "description": "AGENTX GALLERY 2.1 Private Preview CDN (Cloudflare Workers + Ed25519 + Backblaze B2 private)",
+  "scripts": {
+    "test": "node --test tests/worker.test.mjs tests/e2e_integration.test.mjs",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  }
+}

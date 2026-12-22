@@ -353,6 +353,18 @@ export const api = {
       auth: true,
     }),
 
+  bulkTrashPhotos: (galleryId: string, photoIds: string[]) =>
+    request<{
+      affected_ids: string[];
+      skipped_ids: string[];
+      trashed_count: number;
+      cover_cleared: boolean;
+    }>(`/api/admin/galleries/${galleryId}/photos/bulk-trash`, {
+      method: 'POST',
+      auth: true,
+      body: JSON.stringify({ photo_ids: photoIds }),
+    }),
+
   listTrash: (galleryId: string) =>
     request<AdminPhoto[]>(`/api/admin/galleries/${galleryId}/trash`, { auth: true }),
 
@@ -362,10 +374,34 @@ export const api = {
       auth: true,
     }),
 
+  bulkRestorePhotos: (galleryId: string, photoIds: string[]) =>
+    request<{
+      affected_ids: string[];
+      skipped_ids: string[];
+      restored_count: number;
+      photos: AdminPhoto[];
+    }>(`/api/admin/galleries/${galleryId}/photos/bulk-restore`, {
+      method: 'POST',
+      auth: true,
+      body: JSON.stringify({ photo_ids: photoIds }),
+    }),
+
   permanentlyDeletePhoto: (galleryId: string, photoId: string) =>
     request<void>(`/api/admin/galleries/${galleryId}/photos/${photoId}/permanent`, {
       method: 'DELETE',
       auth: true,
+    }),
+
+  bulkPermanentlyDeletePhotos: (galleryId: string, photoIds: string[]) =>
+    request<{
+      deleted_ids: string[];
+      skipped_ids: string[];
+      failed_ids?: string[];
+      deleted_count: number;
+    }>(`/api/admin/galleries/${galleryId}/photos/bulk-permanent-delete`, {
+      method: 'POST',
+      auth: true,
+      body: JSON.stringify({ photo_ids: photoIds, confirm: true }),
     }),
 
   emptyTrash: (galleryId: string) =>

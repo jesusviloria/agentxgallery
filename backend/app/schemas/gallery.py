@@ -220,6 +220,36 @@ class PhotosReorderIn(BaseModel):
     photo_ids: list[str] = Field(min_length=1)
 
 
+class PhotosBulkActionIn(BaseModel):
+    photo_ids: list[str] = Field(min_length=1, max_length=500)
+
+
+class PhotosBulkPermanentDeleteIn(BaseModel):
+    photo_ids: list[str] = Field(min_length=1, max_length=500)
+    confirm: bool = False
+
+
+class PhotosBulkTrashOut(BaseModel):
+    affected_ids: list[str]
+    skipped_ids: list[str]
+    trashed_count: int
+    cover_cleared: bool = False
+
+
+class PhotosBulkRestoreOut(BaseModel):
+    affected_ids: list[str]
+    skipped_ids: list[str]
+    restored_count: int
+    photos: list[AdminPhotoOut] = Field(default_factory=list)
+
+
+class PhotosBulkPermanentDeleteOut(BaseModel):
+    deleted_ids: list[str]
+    skipped_ids: list[str]
+    failed_ids: list[str] = Field(default_factory=list)
+    deleted_count: int
+
+
 class PhotoUpdateIn(BaseModel):
     download_allowed: bool
 

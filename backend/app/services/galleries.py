@@ -7,6 +7,7 @@ from fastapi import HTTPException, status
 from app.config import get_settings
 from app.db import SupabaseDB
 from app.schemas.gallery import AdminPhotoOut, CommercialInfoOut, GalleryStats
+from app.services.cdn_tokens import build_cdn_media_url, compute_photo_object_version
 from app.services.payments import evaluate_commercial_state
 from app.services.storage import StorageService
 
@@ -148,23 +149,72 @@ def sign_photo_urls(
     photo: dict[str, Any],
     *,
     allow_original_fallback_for_display: bool = False,
+    gallery: dict[str, Any] | None = None,
+    actor_sub: str = "visitor:session",
 ) -> tuple[str | None, str | None]:
     settings = get_settings()
+    if photo.get("deleted_at") is not None:
+        return None, None
+    if photo.get("processing_status") in ("uploading", "failed"):
+        return None, None
+
+    thumb_key = photo.get("b2_thumb_key")
+    preview_key = photo.get("b2_preview_key")
+
+    # AGENTX GALLERY 2.1: Private Preview CDN (Cloudflare Workers + Ed25519)
+    # Solo se distribuyen thumbnails y previews WebP en estado 'ready' (nunca originales ni en reproceso 'pending').
+    if (
+        settings.cdn_configured
+        and photo.get("processing_status") == "ready"
+        and photo.get("owner_id")
+        and photo.get("gallery_id")
+        and photo.get("id")
+        and (thumb_key or preview_key)
+    ):
+        obj_ver = compute_photo_object_version(photo)
+        token_version = int((gallery or {}).get("token_version") or 1)
+        tenant_id = str(photo["owner_id"])
+        gallery_id = str(photo["gallery_id"])
+        photo_id = str(photo["id"])
+
+        thumb_url = (
+            build_cdn_media_url(
+                settings=settings,
+                actor_sub=actor_sub,
+                tenant_id=tenant_id,
+                gallery_id=gallery_id,
+                photo_id=photo_id,
+                variant="thumb",
+                object_version=obj_ver,
+                token_version=token_version,
+            )
+            if thumb_key
+            else None
+        )
+        preview_url = (
+            build_cdn_media_url(
+                settings=settings,
+                actor_sub=actor_sub,
+                tenant_id=tenant_id,
+                gallery_id=gallery_id,
+                photo_id=photo_id,
+                variant="preview",
+                object_version=obj_ver,
+                token_version=token_version,
+            )
+            if preview_key
+            else None
+        )
+        return thumb_url, preview_url
+
     if not settings.b2_configured:
         return None, None
 
     ttl = settings.presign_view_ttl_seconds
-    thumb_key = photo.get("b2_thumb_key")
-    preview_key = photo.get("b2_preview_key")
-
     thumb_url = storage.presign_get(thumb_key, ttl) if thumb_key else None
     preview_url = storage.presign_get(preview_key, ttl) if preview_key else None
 
-    if (
-        allow_original_fallback_for_display
-        and not photo.get("is_raw")
-        and photo.get("processing_status") not in ("uploading", "failed")
-    ):
+    if allow_original_fallback_for_display and not photo.get("is_raw"):
         orig_key = photo.get("b2_original_key")
         if orig_key and not preview_url and photo.get("mime_type") in (
             "image/jpeg",
@@ -191,6 +241,7 @@ async def serialize_admin_photos(
     )
     fav_counts = Counter(r["photo_id"] for r in fav_rows)
     cover_id = gallery.get("cover_photo_id")
+    owner_actor = f"owner:{gallery.get('owner_id', 'studio')}"
 
     result: list[AdminPhotoOut] = []
     for p in photos:
@@ -198,6 +249,8 @@ async def serialize_admin_photos(
             storage,
             p,
             allow_original_fallback_for_display=True,
+            gallery=gallery,
+            actor_sub=owner_actor,
         )
         result.append(
             AdminPhotoOut(

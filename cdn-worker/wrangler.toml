@@ -1,0 +1,38 @@
+name = "agentx-gallery-media-cdn"
+main = "src/index.ts"
+compatibility_date = "2026-01-15"
+
+# IMPORTANTE:
+# Para que Cloudflare Workers Cache API (`caches.default`) persista en producción,
+# el Worker DEBE enrutarse bajo un dominio propio en tu zona de Cloudflare
+# (ej. media.tudominio.com). En *.workers.dev `caches.default` es no-op.
+# Descomentar y ajustar antes de desplegar:
+#
+# routes = [
+#   { pattern = "media.tudominio.com/*", custom_domain = true }
+# ]
+
+[vars]
+B2_ENDPOINT = "https://s3.us-east-005.backblazeb2.com"
+B2_REGION = "us-east-005"
+B2_BUCKET = "agentx-storage"
+ALLOWED_ORIGINS = "https://agentxgallery.pages.dev,http://localhost:5173,http://127.0.0.1:5173"
+CACHE_TTL_SECONDS = "2592000"
+TOKEN_AUDIENCE = "agentx-media-cdn"
+TOKEN_ISSUER = "agentx-gallery-api"
+# Fail-closed en producción: exige REVOCATIONS_KV enlazado para comprobar revocaciones y versiones.
+# Solo poner en "false" en entornos locales sin KV (asumiendo ventana de revocación = TTL del token).
+REQUIRE_REVOCATIONS_KV = "true"
+
+# Opcional (recomendado para revocación inmediata en edge antes del vencimiento del token):
+# Crear namespace con `wrangler kv namespace create REVOCATIONS_KV` y pegar el ID aquí.
+# [[kv_namespaces]]
+# binding = "REVOCATIONS_KV"
+# id = "replace-with-kv-namespace-id"
+
+# SECRETS OBLIGATORIOS (configurar únicamente vía `wrangler secret put`, NUNCA en este archivo):
+# - CDN_VERIFY_PUBLIC_KEY       (clave pública SPKI Ed25519 en base64 o PEM)
+# - CDN_VERIFY_PUBLIC_KEY_PREV  (opcional, para rotación sin tiempo de inactividad)
+# - B2_KEY_ID                   (Application Key ID de solo lectura para agentx-storage)
+# - B2_APP_KEY                  (Application Key de solo lectura para agentx-storage)
+# - CDN_ADMIN_SECRET            (secreto compartido backend -> Worker para /internal/revoke y /internal/metrics)

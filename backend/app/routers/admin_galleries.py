@@ -23,6 +23,7 @@ from app.schemas.gallery import (
 )
 from app.security.auth import AuthenticatedUser, get_current_photographer
 from app.security.passwords import hash_password
+from app.services.cdn_tokens import notify_cdn_revocation
 from app.services.galleries import (
     build_commercial_out,
     compute_gallery_stats,
@@ -51,7 +52,11 @@ async def _build_summary(
         )
         if cover_photo:
             cover_thumb_url, _ = sign_photo_urls(
-                storage, cover_photo, allow_original_fallback_for_display=True
+                storage,
+                cover_photo,
+                allow_original_fallback_for_display=True,
+                gallery=g,
+                actor_sub=f"owner:{g.get('owner_id', 'studio')}",
             )
 
     return AdminGallerySummary(
@@ -279,6 +284,8 @@ async def update_gallery(
         updates["welcome_message"] = payload.welcome_message.strip()
     if payload.status is not None:
         updates["status"] = payload.status
+        if payload.status == "off":
+            bump_token_version = True
     if payload.access_mode is not None:
         updates["access_mode"] = payload.access_mode
     if payload.password is not None:
@@ -329,6 +336,25 @@ async def update_gallery(
             updates,
             filters={"id": f"eq.{gallery_id}", "owner_id": f"eq.{photographer.user_id}"},
         )
+        should_sync_cdn = (
+            bump_token_version
+            or "is_revoked" in updates
+            or updates.get("status") in ("off", "pub")
+        )
+        if should_sync_cdn:
+            effective_revoked = bool(
+                updates.get("is_revoked", gallery.get("is_revoked"))
+                or updates.get("status", gallery.get("status")) == "off"
+            )
+            was_revoked = bool(gallery.get("is_revoked") or gallery.get("status") == "off")
+            now_sec = int(datetime.now(timezone.utc).timestamp())
+            await notify_cdn_revocation(
+                gallery_id=gallery_id,
+                tenant_id=photographer.user_id,
+                min_token_version=int(updates.get("token_version") or gallery.get("token_version") or 1),
+                min_iat=now_sec if (effective_revoked or was_revoked) else None,
+                revoked=effective_revoked,
+            )
 
     return await get_gallery_detail(gallery_id, photographer, db, storage)
 
@@ -388,14 +414,21 @@ async def rotate_gallery_link(
     storage: StorageService = Depends(get_storage),
 ) -> AdminGalleryDetail:
     gallery = await require_owned_gallery(db, gallery_id, photographer.user_id)
+    new_tv = int(gallery.get("token_version") or 1) + 1
     await db.update(
         "galleries",
         {
             "public_token": generate_public_token(),
             "is_revoked": False,
-            "token_version": int(gallery.get("token_version") or 1) + 1,
+            "token_version": new_tv,
         },
         filters={"id": f"eq.{gallery_id}", "owner_id": f"eq.{photographer.user_id}"},
+    )
+    await notify_cdn_revocation(
+        gallery_id=gallery_id,
+        tenant_id=photographer.user_id,
+        min_token_version=new_tv,
+        revoked=False,
     )
     return await get_gallery_detail(gallery_id, photographer, db, storage)
 
@@ -543,7 +576,7 @@ async def get_gallery_favorites_report(
     db: SupabaseDB = Depends(get_db),
     storage: StorageService = Depends(get_storage),
 ) -> AdminFavoritesReport:
-    await require_owned_gallery(db, gallery_id, photographer.user_id)
+    gallery = await require_owned_gallery(db, gallery_id, photographer.user_id)
 
     fav_rows: list[dict[str, Any]] = await db.select(
         "favorites",
@@ -590,7 +623,13 @@ async def get_gallery_favorites_report(
     photo_items: list[AdminFavoritePhotoItem] = []
     for pid, actor_ids in sorted(by_photo.items(), key=lambda kv: (-len(kv[1]), kv[0])):
         p = photos_by_id[pid]
-        thumb_url, _ = sign_photo_urls(storage, p, allow_original_fallback_for_display=True)
+        thumb_url, _ = sign_photo_urls(
+            storage,
+            p,
+            allow_original_fallback_for_display=True,
+            gallery=gallery,
+            actor_sub=f"owner:{photographer.user_id}",
+        )
         photo_items.append(
             AdminFavoritePhotoItem(
                 photo_id=pid,
@@ -672,4 +711,9 @@ async def delete_gallery(
     await db.delete(
         "galleries",
         filters={"id": f"eq.{gallery_id}", "owner_id": f"eq.{photographer.user_id}"},
+    )
+    await notify_cdn_revocation(
+        gallery_id=gallery_id,
+        tenant_id=photographer.user_id,
+        revoked=True,
     )

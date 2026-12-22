@@ -8,6 +8,8 @@ backend/.env.*
 frontend/.env
 frontend/.env.*
 !frontend/.env.example
+cdn-worker/.dev.vars
+cdn-worker/.wrangler/
 
 # Prototipo visual original con fotos Base64 incrustadas (conservar solo en local, nunca en Git)
 prototype/

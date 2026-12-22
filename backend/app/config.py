@@ -59,6 +59,14 @@ class Settings(BaseSettings):
     mercadopago_access_token: str = ""
     mercadopago_webhook_secret: str = ""
 
+    # Private Preview CDN (Cloudflare Workers + Ed25519, solo thumbnails y previews WebP)
+    cdn_enabled: bool = False
+    cdn_base_url: str = ""
+    cdn_signing_private_key: str = ""
+    cdn_signing_key_id: str = "k1"
+    cdn_token_ttl_seconds: int = 600
+    cdn_admin_secret: str = ""
+
     @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
@@ -93,6 +101,15 @@ class Settings(BaseSettings):
             and self.b2_application_key_id
             and self.b2_application_key
             and not self.b2_application_key.startswith("replace-with-")
+        )
+
+    @property
+    def cdn_configured(self) -> bool:
+        return bool(
+            self.cdn_enabled
+            and self.cdn_base_url.strip()
+            and self.cdn_signing_private_key.strip()
+            and not self.cdn_signing_private_key.startswith("replace-with-")
         )
 
 

@@ -332,6 +332,8 @@ async def get_public_landing(
                 storage,
                 cover_photo,
                 allow_original_fallback_for_display=True,
+                gallery=gallery,
+                actor_sub="cover:public",
             )
             cover_url = preview_url or thumb_url
 
@@ -518,6 +520,7 @@ async def get_public_gallery_photos(
 
     download_revoked = bool(visitor_record and visitor_record.get("download_revoked"))
 
+    actor_sub = f"user:{visitor.user_id}" if visitor is not None else f"vsid:{_vsid}"
     photos_out: list[PublicPhotoOut] = []
     for p in raw_photos:
         if p.get("processing_status") == "uploading":
@@ -526,6 +529,8 @@ async def get_public_gallery_photos(
             storage,
             p,
             allow_original_fallback_for_display=True,
+            gallery=gallery,
+            actor_sub=actor_sub,
         )
         photos_out.append(
             PublicPhotoOut(

@@ -15,6 +15,7 @@ interface FullscreenViewerProps {
   onToggleFavorite: (index: number) => void;
   onDownloadPhoto: (photo: PublicPhoto) => void;
   onPhotoViewed?: (photo: PublicPhoto) => void;
+  onRetryUrls?: () => void;
 }
 
 /**
@@ -37,12 +38,31 @@ export function FullscreenViewer({
   onToggleFavorite,
   onDownloadPhoto,
   onPhotoViewed,
+  onRetryUrls,
 }: FullscreenViewerProps) {
   const [currentIndex, setCurrentIndex] = useState(initialIndex);
+  const [failedSlideUrls, setFailedSlideUrls] = useState<Map<string, string>>(new Map());
+  const [failedDockIds, setFailedDockIds] = useState<Set<string>>(new Set());
   const trackRef = useRef<HTMLDivElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
   const lastTouchTapRef = useRef<{ time: number; index: number } | null>(null);
   const viewedSetRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    setFailedSlideUrls((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Map<string, string>();
+      for (const p of photos) {
+        const currentSrc = p.preview_url || p.thumb_url || '';
+        const prevSrc = prev.get(p.id);
+        if (prevSrc && prevSrc === currentSrc) {
+          next.set(p.id, prevSrc);
+        }
+      }
+      return next.size === prev.size ? prev : next;
+    });
+    setFailedDockIds(new Set());
+  }, [photos]);
 
   const jumpTo = useCallback((idx: number, smooth = true) => {
     const track = trackRef.current;
@@ -166,6 +186,9 @@ export function FullscreenViewer({
         >
           {photos.map((p, n) => {
             const src = p.preview_url || p.thumb_url;
+            // Carga bajo demanda solo la foto activa y +/- 2 vecinas para no saturar ancho de banda B2
+            const shouldLoadSlide = Math.abs(n - currentIndex) <= 2;
+            const hasSlideError = Boolean(src && failedSlideUrls.get(p.id) === src);
             return (
               <div
                 key={p.id}
@@ -176,19 +199,51 @@ export function FullscreenViewer({
                   e.stopPropagation();
                 }}
               >
-                {src ? (
+                {src && shouldLoadSlide && !hasSlideError ? (
                   <img
                     className="slide-img"
                     src={src}
                     alt={`Foto ${n + 1}`}
+                    decoding="async"
+                    referrerPolicy="no-referrer"
                     onDoubleClick={(e) => handleImageDoubleClick(e, n)}
                     onTouchEnd={(e) => handleImageTouchEnd(e, n)}
+                    onError={() => {
+                      setFailedSlideUrls((prev) => {
+                        const next = new Map(prev);
+                        next.set(p.id, src);
+                        return next;
+                      });
+                      onRetryUrls?.();
+                    }}
                   />
+                ) : hasSlideError ? (
+                  <div style={{ textAlign: 'center', display: 'grid', gap: 10, placeItems: 'center' }}>
+                    <div className="muted">No se pudo cargar esta fotografía.</div>
+                    {onRetryUrls && (
+                      <button
+                        type="button"
+                        className="chip-btn active"
+                        onClick={() => {
+                          setFailedSlideUrls((prev) => {
+                            const next = new Map(prev);
+                            next.delete(p.id);
+                            return next;
+                          });
+                          onRetryUrls();
+                        }}
+                      >
+                        Reintentar
+                      </button>
+                    )}
+                  </div>
                 ) : (
                   <div className="muted">
-                    {p.processing_status === 'needs_preview'
-                      ? `${p.raw_format || 'RAW'} sin preview disponible`
-                      : 'Procesando imagen...'}
+                    {!src
+                      ? p.processing_status === 'needs_preview'
+                        ? `${p.raw_format || 'RAW'} sin preview disponible`
+                        : 'Procesando imagen...'
+                      : 'Cargando...'}
                   </div>
                 )}
               </div>
@@ -251,8 +306,22 @@ export function FullscreenViewer({
               aria-label={`Ir a foto ${n + 1}`}
               onClick={() => jumpTo(n, true)}
             >
-              {p.thumb_url || p.preview_url ? (
-                <img src={p.thumb_url || p.preview_url || ''} alt="" loading="lazy" />
+              {p.thumb_url && !failedDockIds.has(p.id) ? (
+                <img
+                  src={p.thumb_url}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  onError={() =>
+                    setFailedDockIds((prev) => {
+                      if (prev.has(p.id)) return prev;
+                      const next = new Set(prev);
+                      next.add(p.id);
+                      return next;
+                    })
+                  }
+                />
               ) : (
                 <div
                   style={{

@@ -13,6 +13,7 @@ async def health_check() -> dict[str, object]:
         "env": settings.app_env,
         "supabase_configured": settings.supabase_configured,
         "b2_configured": settings.b2_configured,
+        "cdn_configured": settings.cdn_configured,
         "payment_provider": settings.payment_provider,
         "photographer_signup_enabled": settings.enable_photographer_signup,
     }

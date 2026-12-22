@@ -1,0 +1,8 @@
+# Copia este archivo a cdn-worker/.dev.vars para pruebas locales con `wrangler dev`.
+# NUNCA subas .dev.vars a Git ni uses claves reales aquí.
+
+CDN_VERIFY_PUBLIC_KEY=replace-with-ed25519-spki-public-key-base64
+CDN_VERIFY_PUBLIC_KEY_PREV=
+B2_KEY_ID=replace-with-readonly-b2-key-id
+B2_APP_KEY=replace-with-readonly-b2-application-key
+CDN_ADMIN_SECRET=replace-with-random-hex-secret

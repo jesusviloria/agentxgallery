@@ -207,12 +207,24 @@ class BackblazeB2Storage(StorageService):
         if not valid:
             return
         client = self._get_client()
-        # Borra en lotes de máximo 1000 objetos
+        failed: list[str] = []
+        # Borra en lotes de máximo 1000 objetos e inspecciona fallos parciales S3/B2
         for i in range(0, len(valid), 1000):
             batch = valid[i : i + 1000]
-            client.delete_objects(
+            resp = client.delete_objects(
                 Bucket=self.bucket,
                 Delete={"Objects": [{"Key": k} for k in batch], "Quiet": True},
+            )
+            for err in (resp or {}).get("Errors", []) or []:
+                code = str(err.get("Code") or "")
+                if code in ("NoSuchKey", "404", "NotFound"):
+                    # Idempotente: el objeto ya no existía en Backblaze B2
+                    continue
+                failed.append(f"{err.get('Key', '?')}:{code or 'UnknownError'}")
+        if failed:
+            sample = ", ".join(failed[:5])
+            raise RuntimeError(
+                f"Fallo parcial al eliminar {len(failed)} objeto(s) en Backblaze B2 ({sample})."
             )
 
 

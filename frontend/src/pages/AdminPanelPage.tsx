@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { CoverPickerModal } from '../components/CoverPickerModal';
 import { GlassButton } from '../components/GlassButton';
@@ -7,6 +7,23 @@ import { useTheme } from '../hooks/useTheme';
 import { useToast } from '../hooks/useToast';
 import { ApiError, api, uploadDirectToPresignedUrl } from '../lib/api';
 import { applyStudioPwaIdentity } from '../lib/pwa';
+import {
+  areAllVisibleSelected,
+  clearSelection,
+  createPermanentDeleteConfirmation,
+  deselectVisible,
+  executePermanentDeletePhotos,
+  executeRestorePhotos,
+  executeTrashPhotos,
+  filterAndSortPhotos,
+  pruneSelection,
+  selectAllVisible,
+  toggleSelection,
+  type PermanentDeleteConfirmation,
+  type PhotoFilterMode,
+  type PhotoSortMode,
+  type StudioPhotosStateSnapshot,
+} from '../lib/studioPhotoActions';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type {
   AccessMode,
@@ -60,6 +77,16 @@ export function AdminPanelPage() {
   const [billingInfo, setBillingInfo] = useState<GalleryBilling | null>(null);
   const [checkoutInfo, setCheckoutInfo] = useState<SubscribeGalleryResult | null>(null);
   const [trashedPhotos, setTrashedPhotos] = useState<AdminPhoto[]>([]);
+
+  // Filtros, ordenamiento y selección múltiple (activas + papelera)
+  const [photoFilter, setPhotoFilter] = useState<PhotoFilterMode>('all');
+  const [photoSort, setPhotoSort] = useState<PhotoSortMode>('order');
+  const [photoSearch, setPhotoSearch] = useState('');
+  const [selectedPhotoIds, setSelectedPhotoIds] = useState<Set<string>>(() => new Set());
+  const [selectedTrashIds, setSelectedTrashIds] = useState<Set<string>>(() => new Set());
+  const [busyPhotoAction, setBusyPhotoAction] = useState(false);
+  const [permanentDeleteModal, setPermanentDeleteModal] =
+    useState<PermanentDeleteConfirmation | null>(null);
 
   const [coverModalOpen, setCoverModalOpen] = useState(false);
   const [coverPreviewOpen, setCoverPreviewOpen] = useState(false);
@@ -151,21 +178,32 @@ export function AdminPanelPage() {
   }, [handleAuthError, showToast]);
 
   const loadGalleryDetail = useCallback(
-    async (id: string) => {
-      setLoading(true);
+    async (id: string, options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      const scrollY = silent ? window.scrollY : 0;
+      if (!silent) {
+        setLoading(true);
+      }
       try {
         const d = await api.getGallery(id);
         setDetail(d);
-        setBrokenThumbIds(new Set());
-        setTitleDraft(d.title);
-        setDescriptionDraft(d.description || '');
-        setWelcomeDraft(d.welcome_message);
+        setSelectedPhotoIds((prev) => pruneSelection(prev, d.photos.map((p) => p.id)));
+        if (!silent) {
+          setBrokenThumbIds(new Set());
+          setTitleDraft(d.title);
+          setDescriptionDraft(d.description || '');
+          setWelcomeDraft(d.welcome_message);
+        } else {
+          window.requestAnimationFrame(() => window.scrollTo(0, scrollY));
+        }
       } catch (err) {
         if (!(await handleAuthError(err))) {
           showToast(err instanceof Error ? err.message : 'Error cargando galería');
         }
       } finally {
-        setLoading(false);
+        if (!silent) {
+          setLoading(false);
+        }
       }
     },
     [handleAuthError, showToast]
@@ -176,12 +214,21 @@ export function AdminPanelPage() {
     if (galleryId) {
       setTab('settings');
       setCheckoutInfo(null);
+      setPhotoFilter('all');
+      setPhotoSort('order');
+      setPhotoSearch('');
+      setSelectedPhotoIds(clearSelection());
+      setSelectedTrashIds(clearSelection());
+      setPermanentDeleteModal(null);
+      setTrashedPhotos([]);
       void loadGalleryDetail(galleryId);
     } else {
       setDetail(null);
       void loadHome();
     }
   }, [authReady, galleryId, loadHome, loadGalleryDetail]);
+
+  const currentGalleryId = detail?.id ?? null;
 
   useEffect(() => {
     if (!detail) return;
@@ -192,36 +239,42 @@ export function AdminPanelPage() {
     const timer = window.setInterval(() => {
       api
         .getGallery(detail.id)
-        .then((d) => setDetail(d))
+        .then((d) => {
+          setDetail(d);
+          setSelectedPhotoIds((prev) => pruneSelection(prev, d.photos.map((p) => p.id)));
+        })
         .catch(() => {});
     }, 3000);
     return () => window.clearInterval(timer);
   }, [detail]);
 
   useEffect(() => {
-    if (!detail) return;
+    if (!currentGalleryId) return;
     if (tab === 'favorites') {
       api
-        .getFavoritesReport(detail.id)
+        .getFavoritesReport(currentGalleryId)
         .then(setFavoritesReport)
         .catch((err) => showToast(err instanceof Error ? err.message : 'Error cargando favoritas'));
     } else if (tab === 'visitors') {
       api
-        .getVisitorsReport(detail.id)
+        .getVisitorsReport(currentGalleryId)
         .then(setVisitorsReport)
         .catch((err) => showToast(err instanceof Error ? err.message : 'Error cargando visitantes'));
     } else if (tab === 'billing') {
       api
-        .getGalleryBilling(detail.id)
+        .getGalleryBilling(currentGalleryId)
         .then(setBillingInfo)
         .catch((err) => showToast(err instanceof Error ? err.message : 'Error cargando suscripción'));
     } else if (tab === 'trash') {
       api
-        .listTrash(detail.id)
-        .then(setTrashedPhotos)
+        .listTrash(currentGalleryId)
+        .then((rows) => {
+          setTrashedPhotos(rows);
+          setSelectedTrashIds((prev) => pruneSelection(prev, rows.map((r) => r.id)));
+        })
         .catch((err) => showToast(err instanceof Error ? err.message : 'Error cargando papelera'));
     }
-  }, [detail, tab, showToast]);
+  }, [currentGalleryId, tab, showToast]);
 
   const handleCreateGallery = async () => {
     const clean = newTitle.trim();
@@ -319,7 +372,7 @@ export function AdminPanelPage() {
     });
     if (uploaded > 0) {
       showToast(`${uploaded} fotografía(s) subidas a Backblaze B2`);
-      await loadGalleryDetail(detail.id);
+      await loadGalleryDetail(detail.id, { silent: true });
     }
   };
 
@@ -341,7 +394,7 @@ export function AdminPanelPage() {
       await uploadDirectToPresignedUrl(presign.upload_url, presign.headers, file);
       await api.completeManualPreview(detail.id, manualPreviewTargetId, presign.source_key_token);
       showToast('Preview asociada. Procesando miniaturas...');
-      await loadGalleryDetail(detail.id);
+      await loadGalleryDetail(detail.id, { silent: true });
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'No se pudo asociar la preview');
     } finally {
@@ -368,6 +421,7 @@ export function AdminPanelPage() {
     if (!detail) return;
     const target = index + delta;
     if (target < 0 || target >= detail.photos.length) return;
+    const previousPhotos = detail.photos;
     const next = [...detail.photos];
     const [item] = next.splice(index, 1);
     next.splice(target, 0, item);
@@ -378,21 +432,99 @@ export function AdminPanelPage() {
         next.map((p) => p.id)
       );
     } catch (err) {
+      setDetail((prev) => (prev ? { ...prev, photos: previousPhotos } : prev));
       showToast(err instanceof Error ? err.message : 'No se pudo reordenar');
-      await loadGalleryDetail(detail.id);
     }
   };
 
-  const handleTrashPhoto = async (photo: AdminPhoto) => {
-    if (!detail) return;
+  const applyStudioSnapshot = useCallback((next: StudioPhotosStateSnapshot) => {
+    setDetail(next.detail);
+    setTrashedPhotos(next.trashedPhotos);
+    setSelectedPhotoIds(next.selectedPhotoIds);
+    setSelectedTrashIds(next.selectedTrashIds);
+  }, []);
+
+  const handleTrashPhotos = async (photoIds: string[]) => {
+    if (!detail || busyPhotoAction || photoIds.length === 0) return;
+    const scrollY = window.scrollY;
+    setBusyPhotoAction(true);
     try {
-      await api.trashPhoto(detail.id, photo.id);
-      showToast('Movida a la papelera (recuperable)');
-      await loadGalleryDetail(detail.id);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'No se pudo mover a la papelera');
+      const snapshot: StudioPhotosStateSnapshot = {
+        detail,
+        trashedPhotos,
+        selectedPhotoIds,
+        selectedTrashIds,
+      };
+      const result = await executeTrashPhotos(snapshot, photoIds, api, applyStudioSnapshot);
+      applyStudioSnapshot(result.state);
+      showToast(result.toast);
+      window.requestAnimationFrame(() => window.scrollTo(0, scrollY));
+    } finally {
+      setBusyPhotoAction(false);
     }
   };
+
+  const handleRestorePhotos = async (photoIds: string[]) => {
+    if (!detail || busyPhotoAction || photoIds.length === 0) return;
+    const scrollY = window.scrollY;
+    setBusyPhotoAction(true);
+    try {
+      const snapshot: StudioPhotosStateSnapshot = {
+        detail,
+        trashedPhotos,
+        selectedPhotoIds,
+        selectedTrashIds,
+      };
+      const result = await executeRestorePhotos(snapshot, photoIds, api, applyStudioSnapshot);
+      applyStudioSnapshot(result.state);
+      showToast(result.toast);
+      window.requestAnimationFrame(() => window.scrollTo(0, scrollY));
+    } finally {
+      setBusyPhotoAction(false);
+    }
+  };
+
+  const openPermanentDeleteConfirmation = (
+    targetIds: string[],
+    kind: 'single' | 'bulk' | 'empty'
+  ) => {
+    const dialog = createPermanentDeleteConfirmation(trashedPhotos, targetIds, kind);
+    if (dialog) {
+      setPermanentDeleteModal(dialog);
+    }
+  };
+
+  const handleConfirmPermanentDelete = async () => {
+    if (!detail || !permanentDeleteModal || busyPhotoAction) return;
+    const confirmation = permanentDeleteModal;
+    const scrollY = window.scrollY;
+    setPermanentDeleteModal(null);
+    setBusyPhotoAction(true);
+    try {
+      const snapshot: StudioPhotosStateSnapshot = {
+        detail,
+        trashedPhotos,
+        selectedPhotoIds,
+        selectedTrashIds,
+      };
+      const result = await executePermanentDeletePhotos(
+        snapshot,
+        confirmation,
+        api,
+        applyStudioSnapshot
+      );
+      applyStudioSnapshot(result.state);
+      showToast(result.toast);
+      window.requestAnimationFrame(() => window.scrollTo(0, scrollY));
+    } finally {
+      setBusyPhotoAction(false);
+    }
+  };
+
+  const visiblePhotos = useMemo(() => {
+    if (!detail) return [];
+    return filterAndSortPhotos(detail.photos, photoFilter, photoSort, photoSearch);
+  }, [detail, photoFilter, photoSort, photoSearch]);
 
   const handleCopyLink = async () => {
     if (!detail) return;
@@ -858,138 +990,312 @@ export function AdminPanelPage() {
                 </div>
               )}
 
-              {detail.photos.map((photo, idx) => {
-                const thumbSrc =
-                  photo.processing_status !== 'uploading' &&
-                  photo.processing_status !== 'failed' &&
-                  !brokenThumbIds.has(photo.id)
-                    ? photo.thumb_url || photo.preview_url || null
-                    : null;
-                const placeholderLabel =
-                  photo.processing_status === 'uploading'
-                    ? 'Sin subir'
-                    : photo.processing_status === 'pending' || photo.processing_status === 'processing'
-                      ? 'Proc.'
-                      : photo.processing_status === 'failed'
-                        ? 'Error'
-                        : photo.raw_format || 'IMG';
-
-                return (
-                <div key={photo.id} className="row" style={{ alignItems: 'center' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-                    {thumbSrc ? (
-                      <img
-                        src={thumbSrc}
-                        alt=""
-                        className="photo-thumb-sm"
-                        loading="lazy"
-                        onError={() =>
-                          setBrokenThumbIds((prev) => {
-                            if (prev.has(photo.id)) return prev;
-                            const next = new Set(prev);
-                            next.add(photo.id);
-                            return next;
-                          })
-                        }
-                      />
-                    ) : (
-                      <div
-                        className="photo-thumb-sm"
-                        style={{
-                          display: 'grid',
-                          placeItems: 'center',
-                          fontSize: 10,
-                          fontWeight: 600,
-                          color: 'var(--mut)',
-                          textAlign: 'center',
-                          padding: 2,
-                        }}
-                      >
-                        {placeholderLabel}
-                      </div>
-                    )}
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        #{idx + 1} {photo.original_filename}
-                      </div>
-                      <div className="muted" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
-                        <span>{formatBytes(photo.size_bytes)}</span>
-                        {photo.is_raw && <span className="badge">{photo.raw_format || 'RAW'}</span>}
-                        {photo.is_cover && <span className="badge accent">Portada</span>}
-                        {photo.processing_status === 'uploading' && (
-                          <span className="badge warn">Subida incompleta</span>
-                        )}
-                        {photo.processing_status === 'pending' || photo.processing_status === 'processing' ? (
-                          <span className="badge">Procesando</span>
-                        ) : null}
-                        {photo.processing_status === 'needs_preview' && (
-                          <span className="badge warn">Falta preview JPG</span>
-                        )}
-                        {photo.processing_status === 'failed' && (
-                          <span className="badge warn">Error de proceso</span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="action-group">
-                    {detail.download_mode === 'sel' && (
-                      <input
-                        type="checkbox"
-                        title="Permitir descarga de esta foto"
-                        checked={photo.download_allowed}
-                        onChange={(e) => {
-                          void api
-                            .updatePhoto(detail.id, photo.id, { download_allowed: e.target.checked })
-                            .then(() => loadGalleryDetail(detail.id))
-                            .catch((err) =>
-                              showToast(err instanceof Error ? err.message : 'Error al actualizar')
-                            );
-                        }}
-                      />
-                    )}
-                    {photo.is_raw && (
+              {detail.photos.length > 0 && (
+                <div className="photo-toolbar">
+                  <input
+                    type="search"
+                    placeholder="Buscar fotografía..."
+                    aria-label="Buscar fotografía"
+                    value={photoSearch}
+                    onChange={(e) => setPhotoSearch(e.target.value)}
+                  />
+                  <select
+                    aria-label="Filtrar fotografías"
+                    value={photoFilter}
+                    onChange={(e) => setPhotoFilter(e.target.value as PhotoFilterMode)}
+                  >
+                    <option value="all">Todas ({detail.photos.length})</option>
+                    <option value="ready">Listas</option>
+                    <option value="raw">Solo RAW</option>
+                    <option value="pending">Pendientes / Error</option>
+                    <option value="cover">Portada</option>
+                  </select>
+                  <select
+                    aria-label="Ordenar fotografías"
+                    value={photoSort}
+                    onChange={(e) => setPhotoSort(e.target.value as PhotoSortMode)}
+                  >
+                    <option value="order">Orden galería</option>
+                    <option value="name">Nombre A–Z</option>
+                    <option value="size">Mayor tamaño</option>
+                  </select>
+                  {visiblePhotos.length > 0 && (() => {
+                    const visibleIds = visiblePhotos.map((p) => p.id);
+                    const allVisible = areAllVisibleSelected(selectedPhotoIds, visibleIds);
+                    return (
                       <button
                         type="button"
-                        className="chip-btn"
-                        title="Asociar JPEG exportado desde Lightroom como preview"
-                        onClick={() => {
-                          setManualPreviewTargetId(photo.id);
-                          manualPreviewInputRef.current?.click();
-                        }}
+                        className={`chip-btn ${allVisible ? 'active' : ''}`}
+                        disabled={busyPhotoAction}
+                        onClick={() =>
+                          setSelectedPhotoIds((prev) =>
+                            allVisible ? deselectVisible(prev, visibleIds) : selectAllVisible(prev, visibleIds)
+                          )
+                        }
                       >
-                        Preview JPG
+                        {allVisible
+                          ? 'Desmarcar visibles'
+                          : `Seleccionar todas (${visiblePhotos.length})`}
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      className="chip-btn"
-                      disabled={idx === 0}
-                      aria-label="Subir posición"
-                      onClick={() => void handleMovePhoto(idx, -1)}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="chip-btn"
-                      disabled={idx === detail.photos.length - 1}
-                      aria-label="Bajar posición"
-                      onClick={() => void handleMovePhoto(idx, 1)}
-                    >
-                      ↓
-                    </button>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {selectedPhotoIds.size > 0 && (
+                <div className="selection-bar" role="region" aria-label="Acciones de selección múltiple">
+                  <span className="selection-count">
+                    {selectedPhotoIds.size}{' '}
+                    {selectedPhotoIds.size === 1 ? 'fotografía seleccionada' : 'fotografías seleccionadas'}
+                  </span>
+                  <div className="action-group">
+                    {visiblePhotos.length > 0 &&
+                      !areAllVisibleSelected(
+                        selectedPhotoIds,
+                        visiblePhotos.map((p) => p.id)
+                      ) && (
+                        <button
+                          type="button"
+                          className="chip-btn"
+                          disabled={busyPhotoAction}
+                          onClick={() =>
+                            setSelectedPhotoIds((prev) =>
+                              selectAllVisible(
+                                prev,
+                                visiblePhotos.map((p) => p.id)
+                              )
+                            )
+                          }
+                        >
+                          Seleccionar todas ({visiblePhotos.length})
+                        </button>
+                      )}
                     <button
                       type="button"
                       className="chip-btn danger-text"
-                      onClick={() => void handleTrashPhoto(photo)}
+                      disabled={busyPhotoAction}
+                      onClick={() => void handleTrashPhotos(Array.from(selectedPhotoIds))}
                     >
-                      Papelera
+                      {busyPhotoAction
+                        ? 'Moviendo...'
+                        : `Mover a papelera (${selectedPhotoIds.size})`}
+                    </button>
+                    <button
+                      type="button"
+                      className="chip-btn"
+                      disabled={busyPhotoAction}
+                      onClick={() => setSelectedPhotoIds(clearSelection())}
+                    >
+                      Cancelar
                     </button>
                   </div>
                 </div>
-                );
-              })}
+              )}
+
+              {detail.photos.length === 0 ? (
+                <div className="row muted">Aún no hay fotografías activas en esta galería.</div>
+              ) : visiblePhotos.length === 0 ? (
+                <div className="row">
+                  <span className="muted">Ninguna fotografía coincide con el filtro actual.</span>
+                  <button
+                    type="button"
+                    className="chip-btn"
+                    onClick={() => {
+                      setPhotoFilter('all');
+                      setPhotoSearch('');
+                    }}
+                  >
+                    Limpiar filtros
+                  </button>
+                </div>
+              ) : (
+                visiblePhotos.map((photo, visibleIdx) => {
+                  const realIndex = detail.photos.findIndex((p) => p.id === photo.id);
+                  const isSelected = selectedPhotoIds.has(photo.id);
+                  const canReorder =
+                    photoSort === 'order' && photoFilter === 'all' && photoSearch.trim() === '';
+                  const thumbSrc =
+                    photo.processing_status !== 'uploading' &&
+                    photo.processing_status !== 'failed' &&
+                    !brokenThumbIds.has(photo.id)
+                      ? photo.thumb_url || photo.preview_url || null
+                      : null;
+                  const placeholderLabel =
+                    photo.processing_status === 'uploading'
+                      ? 'Sin subir'
+                      : photo.processing_status === 'pending' || photo.processing_status === 'processing'
+                        ? 'Proc.'
+                        : photo.processing_status === 'failed'
+                          ? 'Error'
+                          : photo.raw_format || 'IMG';
+
+                  return (
+                    <div
+                      key={photo.id}
+                      className={`row ${isSelected ? 'row-selected' : ''}`}
+                      style={{ alignItems: 'center' }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Seleccionar ${photo.original_filename}`}
+                          checked={isSelected}
+                          disabled={busyPhotoAction}
+                          onChange={() =>
+                            setSelectedPhotoIds((prev) => toggleSelection(prev, photo.id))
+                          }
+                        />
+                        {thumbSrc ? (
+                          <img
+                            src={thumbSrc}
+                            alt=""
+                            className="photo-thumb-sm"
+                            loading="lazy"
+                            onError={() =>
+                              setBrokenThumbIds((prev) => {
+                                if (prev.has(photo.id)) return prev;
+                                const next = new Set(prev);
+                                next.add(photo.id);
+                                return next;
+                              })
+                            }
+                          />
+                        ) : (
+                          <div
+                            className="photo-thumb-sm"
+                            style={{
+                              display: 'grid',
+                              placeItems: 'center',
+                              fontSize: 10,
+                              fontWeight: 600,
+                              color: 'var(--mut)',
+                              textAlign: 'center',
+                              padding: 2,
+                            }}
+                          >
+                            {placeholderLabel}
+                          </div>
+                        )}
+                        <div style={{ minWidth: 0 }}>
+                          <div
+                            style={{
+                              fontSize: 13,
+                              fontWeight: 600,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            #{(realIndex >= 0 ? realIndex : visibleIdx) + 1} {photo.original_filename}
+                          </div>
+                          <div className="muted" style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+                            <span>{formatBytes(photo.size_bytes)}</span>
+                            {photo.is_raw && <span className="badge">{photo.raw_format || 'RAW'}</span>}
+                            {photo.is_cover && <span className="badge accent">Portada</span>}
+                            {photo.processing_status === 'uploading' && (
+                              <span className="badge warn">Subida incompleta</span>
+                            )}
+                            {photo.processing_status === 'pending' || photo.processing_status === 'processing' ? (
+                              <span className="badge">Procesando</span>
+                            ) : null}
+                            {photo.processing_status === 'needs_preview' && (
+                              <span className="badge warn">Falta preview JPG</span>
+                            )}
+                            {photo.processing_status === 'failed' && (
+                              <span className="badge warn">Error de proceso</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="action-group">
+                        {detail.download_mode === 'sel' && (
+                          <button
+                            type="button"
+                            className={`chip-btn ${photo.download_allowed ? 'active' : ''}`}
+                            title="Permitir descarga de esta foto"
+                            onClick={() => {
+                              const nextVal = !photo.download_allowed;
+                              setDetail((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      photos: prev.photos.map((p) =>
+                                        p.id === photo.id ? { ...p, download_allowed: nextVal } : p
+                                      ),
+                                    }
+                                  : prev
+                              );
+                              void api
+                                .updatePhoto(detail.id, photo.id, { download_allowed: nextVal })
+                                .catch((err) => {
+                                  setDetail((prev) =>
+                                    prev
+                                      ? {
+                                          ...prev,
+                                          photos: prev.photos.map((p) =>
+                                            p.id === photo.id
+                                              ? { ...p, download_allowed: !nextVal }
+                                              : p
+                                          ),
+                                        }
+                                      : prev
+                                  );
+                                  showToast(err instanceof Error ? err.message : 'Error al actualizar');
+                                });
+                            }}
+                          >
+                            {photo.download_allowed ? 'Descarga: Sí' : 'Descarga: No'}
+                          </button>
+                        )}
+                        {photo.is_raw && (
+                          <button
+                            type="button"
+                            className="chip-btn"
+                            title="Asociar JPEG exportado desde Lightroom como preview"
+                            onClick={() => {
+                              setManualPreviewTargetId(photo.id);
+                              manualPreviewInputRef.current?.click();
+                            }}
+                          >
+                            Preview JPG
+                          </button>
+                        )}
+                        {canReorder && (
+                          <>
+                            <button
+                              type="button"
+                              className="chip-btn"
+                              disabled={realIndex <= 0}
+                              aria-label="Subir posición"
+                              onClick={() => void handleMovePhoto(realIndex, -1)}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              className="chip-btn"
+                              disabled={realIndex < 0 || realIndex >= detail.photos.length - 1}
+                              aria-label="Bajar posición"
+                              onClick={() => void handleMovePhoto(realIndex, 1)}
+                            >
+                              ↓
+                            </button>
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          className="chip-btn danger-text"
+                          disabled={busyPhotoAction}
+                          onClick={() => void handleTrashPhotos([photo.id])}
+                        >
+                          Mover a papelera
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
             </div>
 
             <input
@@ -1487,79 +1793,152 @@ export function AdminPanelPage() {
           <>
             <h2>Papelera recuperable</h2>
             <div className="list">
+              {trashedPhotos.length > 0 && (() => {
+                const trashIds = trashedPhotos.map((p) => p.id);
+                const allTrashSelected = areAllVisibleSelected(selectedTrashIds, trashIds);
+                return (
+                  <div className="row" style={{ paddingTop: 10, paddingBottom: 10 }}>
+                    <span className="muted">
+                      Los archivos originales permanecen protegidos en Backblaze B2 hasta que los elimines definitivamente.
+                    </span>
+                    <button
+                      type="button"
+                      className={`chip-btn ${allTrashSelected ? 'active' : ''}`}
+                      disabled={busyPhotoAction}
+                      onClick={() =>
+                        setSelectedTrashIds((prev) =>
+                          allTrashSelected ? clearSelection() : selectAllVisible(prev, trashIds)
+                        )
+                      }
+                    >
+                      {allTrashSelected
+                        ? 'Desmarcar todas'
+                        : `Seleccionar todas (${trashedPhotos.length})`}
+                    </button>
+                  </div>
+                );
+              })()}
+
+              {selectedTrashIds.size > 0 && (
+                <div className="selection-bar" role="region" aria-label="Acciones de papelera">
+                  <span className="selection-count">
+                    {selectedTrashIds.size}{' '}
+                    {selectedTrashIds.size === 1 ? 'foto seleccionada' : 'fotos seleccionadas'} en papelera
+                  </span>
+                  <div className="action-group">
+                    <button
+                      type="button"
+                      className="chip-btn active"
+                      disabled={busyPhotoAction}
+                      onClick={() => void handleRestorePhotos(Array.from(selectedTrashIds))}
+                    >
+                      {busyPhotoAction
+                        ? 'Restaurando...'
+                        : `Restaurar (${selectedTrashIds.size})`}
+                    </button>
+                    <button
+                      type="button"
+                      className="chip-btn danger-solid"
+                      disabled={busyPhotoAction}
+                      onClick={() =>
+                        openPermanentDeleteConfirmation(Array.from(selectedTrashIds), 'bulk')
+                      }
+                    >
+                      Eliminar definitivamente ({selectedTrashIds.size})
+                    </button>
+                    <button
+                      type="button"
+                      className="chip-btn"
+                      disabled={busyPhotoAction}
+                      onClick={() => setSelectedTrashIds(clearSelection())}
+                    >
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {trashedPhotos.length === 0 ? (
                 <div className="row muted">La papelera está vacía.</div>
               ) : (
-                trashedPhotos.map((photo) => (
-                  <div key={photo.id} className="row">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
-                      {photo.thumb_url || photo.preview_url ? (
-                        <img
-                          src={photo.thumb_url || photo.preview_url || ''}
-                          alt=""
-                          className="photo-thumb-sm"
+                trashedPhotos.map((photo) => {
+                  const isTrashSelected = selectedTrashIds.has(photo.id);
+                  return (
+                    <div
+                      key={photo.id}
+                      className={`row ${isTrashSelected ? 'row-selected' : ''}`}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+                        <input
+                          type="checkbox"
+                          aria-label={`Seleccionar en papelera ${photo.original_filename}`}
+                          checked={isTrashSelected}
+                          disabled={busyPhotoAction}
+                          onChange={() =>
+                            setSelectedTrashIds((prev) => toggleSelection(prev, photo.id))
+                          }
                         />
-                      ) : (
-                        <div className="photo-thumb-sm" />
-                      )}
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {photo.original_filename}
+                        {photo.thumb_url || photo.preview_url ? (
+                          <img
+                            src={photo.thumb_url || photo.preview_url || ''}
+                            alt=""
+                            className="photo-thumb-sm"
+                          />
+                        ) : (
+                          <div
+                            className="photo-thumb-sm"
+                            style={{
+                              display: 'grid',
+                              placeItems: 'center',
+                              fontSize: 10,
+                              fontWeight: 600,
+                              color: 'var(--mut)',
+                            }}
+                          >
+                            {photo.is_raw ? photo.raw_format || 'RAW' : 'IMG'}
+                          </div>
+                        )}
+                        <div style={{ minWidth: 0 }}>
+                          <div
+                            style={{
+                              fontSize: 13,
+                              fontWeight: 600,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {photo.original_filename}
+                          </div>
+                          <div className="muted">
+                            {formatBytes(photo.size_bytes)}
+                            {photo.deleted_at
+                              ? ` · Eliminada ${new Date(photo.deleted_at).toLocaleDateString()}`
+                              : ''}
+                          </div>
                         </div>
-                        <div className="muted">{formatBytes(photo.size_bytes)}</div>
+                      </div>
+                      <div className="action-group">
+                        <button
+                          type="button"
+                          className="chip-btn active"
+                          disabled={busyPhotoAction}
+                          onClick={() => void handleRestorePhotos([photo.id])}
+                        >
+                          Restaurar
+                        </button>
+                        <button
+                          type="button"
+                          className="chip-btn danger-text"
+                          disabled={busyPhotoAction}
+                          onClick={() => openPermanentDeleteConfirmation([photo.id], 'single')}
+                        >
+                          Eliminar definitivamente
+                        </button>
                       </div>
                     </div>
-                    <div className="action-group">
-                      <button
-                        type="button"
-                        className="chip-btn active"
-                        onClick={() => {
-                          void api
-                            .restorePhoto(detail.id, photo.id)
-                            .then(() => {
-                              showToast('Fotografía restaurada');
-                              return Promise.all([
-                                loadGalleryDetail(detail.id),
-                                api.listTrash(detail.id).then(setTrashedPhotos),
-                              ]);
-                            })
-                            .catch((err) =>
-                              showToast(err instanceof Error ? err.message : 'Error al restaurar')
-                            );
-                        }}
-                      >
-                        Restaurar
-                      </button>
-                      <button
-                        type="button"
-                        className="chip-btn danger-text"
-                        onClick={() => {
-                          if (
-                            !window.confirm(
-                              `¿Eliminar definitivamente "${photo.original_filename}" de Backblaze B2? Esta acción no se puede deshacer.`
-                            )
-                          ) {
-                            return;
-                          }
-                          void api
-                            .permanentlyDeletePhoto(detail.id, photo.id)
-                            .then(() => {
-                              showToast('Eliminada definitivamente');
-                              return Promise.all([
-                                loadGalleryDetail(detail.id),
-                                api.listTrash(detail.id).then(setTrashedPhotos),
-                              ]);
-                            })
-                            .catch((err) =>
-                              showToast(err instanceof Error ? err.message : 'Error al eliminar')
-                            );
-                        }}
-                      >
-                        Borrar
-                      </button>
-                    </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
 
@@ -1567,32 +1946,69 @@ export function AdminPanelPage() {
               <button
                 type="button"
                 className="main danger"
-                onClick={() => {
-                  if (
-                    !window.confirm(
-                      '¿Vaciar toda la papelera y borrar definitivamente los originales en Backblaze B2?'
-                    )
-                  ) {
-                    return;
-                  }
-                  void api
-                    .emptyTrash(detail.id)
-                    .then(() => {
-                      setTrashedPhotos([]);
-                      showToast('Papelera vaciada');
-                      return loadGalleryDetail(detail.id);
-                    })
-                    .catch((err) =>
-                      showToast(err instanceof Error ? err.message : 'Error al vaciar papelera')
-                    );
-                }}
+                disabled={busyPhotoAction}
+                onClick={() =>
+                  openPermanentDeleteConfirmation(
+                    trashedPhotos.map((p) => p.id),
+                    'empty'
+                  )
+                }
               >
-                Vaciar papelera definitivamente
+                Vaciar papelera definitivamente ({trashedPhotos.length})
               </button>
             )}
           </>
         )}
       </div>
+
+      {permanentDeleteModal && (
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="perm-del-title"
+          onClick={() => setPermanentDeleteModal(null)}
+        >
+          <div className="modal-sheet" onClick={(e) => e.stopPropagation()}>
+            <span className="badge warn">Acción irreversible</span>
+            <h1 id="perm-del-title" style={{ fontSize: 21, marginTop: 10 }}>
+              {permanentDeleteModal.title}
+            </h1>
+            <p className="muted" style={{ marginTop: 8, lineHeight: 1.45 }}>
+              {permanentDeleteModal.description}
+            </p>
+            {permanentDeleteModal.sampleNames.length > 0 && (
+              <div className="confirm-file-list">
+                {permanentDeleteModal.sampleNames.map((name, i) => (
+                  <div key={`${name}-${i}`} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    • {name}
+                  </div>
+                ))}
+                {permanentDeleteModal.count > permanentDeleteModal.sampleNames.length && (
+                  <div>
+                    … y {permanentDeleteModal.count - permanentDeleteModal.sampleNames.length} más
+                  </div>
+                )}
+              </div>
+            )}
+            <button
+              type="button"
+              className="main danger"
+              style={{ marginTop: 16 }}
+              onClick={() => void handleConfirmPermanentDelete()}
+            >
+              Sí, eliminar definitivamente
+            </button>
+            <button
+              type="button"
+              className="main secondary"
+              onClick={() => setPermanentDeleteModal(null)}
+            >
+              Cancelar
+            </button>
+          </div>
+        </div>
+      )}
 
       <CoverPickerModal
         open={coverModalOpen}
